@@ -31,7 +31,8 @@ function render(phones = latestPhones) {
     const tile = document.createElement("article");
     tile.className = `tile ${phone.status}`;
 
-    tile.innerHTML = `<div class="name">${phone.display_name}</div>`;
+    tile.innerHTML = '<div class="name"></div>';
+    tile.firstChild.textContent = phone.display_name;
 
     const nameNode = tile.querySelector(".name");
     if (nameNode && !READ_ONLY_MODE) {

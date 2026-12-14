@@ -117,6 +117,7 @@ Damit sind **nano** (Editor) und **htop** (Systemmonitor) direkt mit dabei.
 
 Nach erfolgreicher Installation:
 
+- Verwaltung (Port 80): `http://<SERVER-IP>/`
 - Hauptoberfläche: `http://<SERVER-IP>:5000`
 - Nur-Anzeige (mit Login): `http://<SERVER-IP>:5001`
 
@@ -146,7 +147,23 @@ damit Telefone weiterhin Status senden können.
 
 ## Telefone benennen und sortieren
 
-Konfigurationsdatei öffnen:
+Öffne die Verwaltung unter `http://<SERVER-IP>/` auf Port 80.
+Klicke auf eine Kachel und danach auf ihren Zielplatz. Ein erneuter Klick auf dieselbe Kachel bricht die Auswahl ab.
+Bearbeite die Namen direkt und ziehe eine Kachel am Griff auf ihre Zielposition.
+Auf dem Tablet kannst du die Pfeiltasten verwenden. Verschieben nummeriert die
+IDs in Leserichtung neu. Je nach Bildschirmbreite erscheinen 4, 2 oder 1 Kachel pro Zeile.
+Nach **Speichern** aktualisieren sich beide Dashboards innerhalb von etwa drei Sekunden.
+
+**Exportieren** lädt den aktuellen Bearbeitungsstand als `users.json` herunter.
+**Importieren** prüft eine JSON-Datei bis 1 MB und zeigt eine Vorschau.
+Erst **Speichern** ersetzt die Namens- und Sortierkonfiguration. Bestehende
+Statusdaten bleiben erhalten. Telefone mit Status, die im Import fehlen,
+erscheinen weiter unter ihrer MAC-Adresse. Zugangsdaten sind im Export nicht enthalten.
+
+Port 80 erlaubt die Verwaltung ohne Anmeldung. Beschränke den Zugriff auf
+vertrauenswürdige Geräte. Auf den Ports 5000 und 5001 ist die Verwaltung gesperrt.
+
+Alternativ die Konfigurationsdatei öffnen:
 
 ```bash
 nano /opt/dnd-monitor/config/users.json
@@ -290,7 +307,9 @@ Dabei werden Service und Projektverzeichnis entfernt.
 journalctl -u dnd-monitor -n 200 --no-pager
 ```
 
-### Port 5000/5001 nicht erreichbar
+### Port 80, 5000 oder 5001 nicht erreichbar
+
+Alle drei Ports müssen frei sein. Port 80 erfordert ggf. Binderechte (CAP_NET_BIND_SERVICE). Ein anderer Webserver auf Port 80 verhindert den Start des Dienstes.
 
 - Firewall prüfen
 - Container/VM-Netzwerk prüfen

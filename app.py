@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import hashlib
+import re
+import tempfile
 import json
 import os
 from datetime import datetime, timezone
@@ -128,10 +131,46 @@ def save_user_config(users: dict[str, dict]) -> None:
             for mac, entry in sorted(users.items())
         }
     }
-    CONFIG_FILE.write_text(
-        json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True),
-        encoding="utf-8",
-    )
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=CONFIG_FILE.parent, delete=False
+    ) as tmp:
+        json.dump(payload, tmp, indent=2, ensure_ascii=False)
+    os.replace(tmp.name, CONFIG_FILE)
+
+
+MAC_PATTERN = re.compile(r"[0-9A-F]{2}(?:[:-]?[0-9A-F]{2}){5}")
+
+
+def unique_fields(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Doppelte Felder in der JSON-Datei.")
+    return result
+
+
+def validate_users(payload):
+    if not isinstance(payload, dict) or set(payload) != {"users"}:
+        raise ValueError("Eine JSON-Datei mit dem Feld users auswählen.")
+    entries = payload["users"]
+    if not isinstance(entries, dict) or not entries:
+        raise ValueError("Die Telefonliste ist leer oder ungültig.")
+    users = {}
+    for key, entry in entries.items():
+        mac = normalize_mac(key)
+        if not MAC_PATTERN.fullmatch(mac) or mac in users:
+            raise ValueError(f"Ungültige oder doppelte MAC-Adresse: {key}")
+        if isinstance(entry, str):
+            entry = {"name": entry}
+        if not isinstance(entry, dict) or set(entry) - {"name", "id"}:
+            raise ValueError(f"Ungültiger Eintrag für {mac}")
+        name, order = entry.get("name"), entry.get("id")
+        if not isinstance(name, str) or not name.strip() or len(name) > 120:
+            raise ValueError(f"Name für {mac} muss 1 bis 120 Zeichen enthalten.")
+        name.encode("utf-8")
+        if order is not None and type(order) is not int:
+            raise ValueError(f"Ungültige ID für {mac}")
+        users[mac] = {"name": name.strip(), "id": order}
+    return users
 
 
 def next_free_user_id(users: dict[str, dict], start: int = 101) -> int:
@@ -294,6 +333,8 @@ def update_status(event: str):
         return jsonify({"ok": False, "error": "missing mac"}), 400
 
     mac = normalize_mac(mac_raw)
+    if not MAC_PATTERN.fullmatch(mac):
+        return jsonify(ok=False, error="invalid mac"), 400
 
     with state_lock:
         user_config = load_user_config()
@@ -441,21 +482,57 @@ def create_app(*, read_only: bool = False, readonly_port: int | None = None) -> 
     return flask_app
 
 
+def create_admin_app() -> Flask:
+    flask_app = Flask(__name__)
+
+    @flask_app.get("/")
+    def settings():
+        return render_template("settings.html")
+
+    @flask_app.route("/api/config", methods=["GET", "PUT", "POST"])
+    def configuration():
+        if request.method in ("POST", "PUT"):
+            if not request.is_json or not request.content_length or request.content_length > 1048576:
+                return jsonify(error="JSON bis 1 MB erforderlich."), 400
+            try:
+                payload = json.loads(request.data, object_pairs_hook=unique_fields)
+                users = validate_users(payload)
+            except (json.JSONDecodeError, UnicodeError, RecursionError):
+                return jsonify(error="Ungültige JSON-Datei."), 400
+            except ValueError as exc:
+                return jsonify(error=str(exc)), 400
+            if request.method == "POST":
+                return jsonify(users=users)  # Importvorschau
+
+        with state_lock:
+            current = load_user_config()
+            for mac in load_statuses():
+                current.setdefault(mac, {"name": mac, "id": None})
+            revision = hashlib.sha256(json.dumps(current, sort_keys=True).encode()).hexdigest()
+            if request.method == "PUT":
+                if not request.if_match.contains(revision):
+                    return jsonify(error="Konfiguration geändert. Bitte Seite neu laden."), 409
+                save_user_config(users)
+                return jsonify(ok=True)
+            response = jsonify(users=current)
+            response.set_etag(revision)
+            response.cache_control.no_store = True
+            return response
+
+    return flask_app
+
+
 app = create_app(read_only=False, readonly_port=5001)
 readonly_app = create_app(read_only=True)
-
-
-def run_server(flask_app: Flask, *, port: int) -> None:
-    server = make_server("0.0.0.0", port, flask_app)
-    server.serve_forever()
+admin_app = create_admin_app()
 
 
 if __name__ == "__main__":
     ensure_dirs()
-    readonly_thread = Thread(
-        target=run_server,
-        kwargs={"flask_app": readonly_app, "port": 5001},
-        daemon=True,
-    )
-    readonly_thread.start()
-    run_server(app, port=5000)
+    # Bind all listeners before serving so systemd detects port conflicts.
+    dashboard = make_server("0.0.0.0", 5000, app)
+    readonly = make_server("0.0.0.0", 5001, readonly_app)
+    admin = make_server("0.0.0.0", 80, admin_app)
+    for server in (readonly, admin):
+        Thread(target=server.serve_forever, daemon=True).start()
+    dashboard.serve_forever()

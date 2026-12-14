@@ -123,6 +123,7 @@ fi
 cat <<MSG
 
 Installation abgeschlossen.
+Verwaltung (nur im vertrauenswürdigen Netz): http://<SERVER-IP>/
 Weboberfläche: http://<SERVER-IP>:5000
 Nur-Anzeige (mit Login): http://<SERVER-IP>:5001
 Login-Datei: $READONLY_AUTH_FILE
@@ -132,7 +133,7 @@ Hilfreiche Tools wurden installiert:
 - htop (Prozess-Monitor)
 
 Nächste Schritte:
-1) users.json bearbeiten: nano $APP_DIR/config/users.json
+1) Namen und Reihenfolge unter http://<SERVER-IP>/ bearbeiten
 2) Zugangsdaten prüfen: cat $READONLY_AUTH_FILE
 3) Logs live ansehen: journalctl -u dnd-monitor -f
 
