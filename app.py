@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import subprocess
 import hashlib
 import re
 import tempfile
@@ -82,7 +83,7 @@ def save_statuses(statuses: dict[str, dict]) -> None:
     )
 
 
-def load_user_config() -> dict[str, dict]:
+def load_user_config():
     config_candidates = [CONFIG_FILE]
     fallback = LOCAL_CONFIG_FILE if CONFIG_FILE == DEFAULT_CONFIG_FILE else DEFAULT_CONFIG_FILE
     config_candidates.append(fallback)
@@ -97,12 +98,8 @@ def load_user_config() -> dict[str, dict]:
         except json.JSONDecodeError:
             continue
 
-    if raw is None:
-        return {}
-
+    raw = raw or {}
     users = raw.get("users", {})
-    if not isinstance(users, dict):
-        return {}
 
     parsed_users: dict[str, dict] = {}
     for mac_raw, value in users.items():
@@ -120,17 +117,41 @@ def load_user_config() -> dict[str, dict]:
             "id": order if isinstance(order, int) else None,
         }
 
-    return parsed_users
+    return parsed_users, layout(raw, parsed_users)
 
 
-def save_user_config(users: dict[str, dict]) -> None:
+def layout(payload, users):
+    # Legacy IDs are sorting keys, not physical positions.
+    if "slots" not in payload:
+        return sorted(users, key=lambda mac: (
+            users[mac]["id"] if users[mac]["id"] is not None else 1_000_000,
+            users[mac]["name"].lower(), mac,
+        ))
+    slots = payload["slots"]
+    if not isinstance(slots, list):
+        raise ValueError("Ungültige Platzliste.")
+    seen = set()
+    for mac in slots:
+        if mac is None:
+            continue
+        if not isinstance(mac, str) or mac not in users or mac in seen:
+            raise ValueError("Doppeltes oder unbekanntes Telefon im Raster.")
+        seen.add(mac)
+    return slots
+
+
+def current_config():
+    users, slots = load_user_config()
+    statuses = load_statuses()
+    for mac in sorted(statuses):
+        if mac not in users:
+            users[mac] = {"name": mac, "id": None}
+    return {"users": users, "slots": slots}, statuses
+
+
+def save_user_config(users, slots):
     CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "users": {
-            mac: {"name": entry.get("name", mac), "id": entry.get("id")}
-            for mac, entry in sorted(users.items())
-        }
-    }
+    payload = {"users": users, "slots": slots}
     with tempfile.NamedTemporaryFile(
         mode="w", encoding="utf-8", dir=CONFIG_FILE.parent, delete=False
     ) as tmp:
@@ -149,10 +170,10 @@ def unique_fields(pairs):
 
 
 def validate_users(payload):
-    if not isinstance(payload, dict) or set(payload) != {"users"}:
+    if not isinstance(payload, dict) or "users" not in payload or set(payload) - {"users", "slots"}:
         raise ValueError("Eine JSON-Datei mit dem Feld users auswählen.")
     entries = payload["users"]
-    if not isinstance(entries, dict) or not entries:
+    if not isinstance(entries, dict):
         raise ValueError("Die Telefonliste ist leer oder ungültig.")
     users = {}
     for key, entry in entries.items():
@@ -185,13 +206,13 @@ def next_free_user_id(users: dict[str, dict], start: int = 101) -> int:
     return next_id
 
 
-def ensure_user(mac: str, users: dict[str, dict]) -> dict:
+def ensure_user(mac: str, users: dict[str, dict], slots) -> dict:
     if mac not in users:
         users[mac] = {
             "name": mac,
             "id": next_free_user_id(users),
         }
-        save_user_config(users)
+        save_user_config(users, slots)
 
     return users[mac]
 
@@ -281,26 +302,14 @@ def tile_status(phone: dict) -> str:
     return "free"
 
 
-def build_phone_payload() -> list[dict]:
-    user_config = load_user_config()
+def build_phone_payload():
     with state_lock:
-        statuses = load_statuses()
-
-    known_macs = set(user_config.keys()) | set(statuses.keys())
-
-    sorted_macs = sorted(
-        known_macs,
-        key=lambda mac: (
-            user_config.get(mac, {}).get("id")
-            if isinstance(user_config.get(mac, {}).get("id"), int)
-            else 1_000_000,
-            get_display_name(mac, user_config).lower(),
-            mac,
-        ),
-    )
-
-    phones: list[dict] = []
-    for mac in sorted_macs:
+        config, statuses = current_config()
+    user_config = config["users"]
+    phones = []
+    for position, mac in enumerate(config["slots"]):
+        if mac is None:
+            continue
         phone = statuses.get(mac, {})
         phones.append(
             {
@@ -310,17 +319,18 @@ def build_phone_payload() -> list[dict]:
                 "last_event": phone.get("last_event", "config-only"),
                 "updated_at": phone.get("updated_at"),
                 **phone,
+                "position": position,
                 "display_name": get_display_name(mac, user_config),
                 "status": tile_status(phone),
             }
         )
 
-    return phones
+    return phones, len(config["slots"])
 
 
 def phones_response():
-    phones = build_phone_payload()
-    return jsonify({"phones": phones, "updated_at": utc_now_iso()})
+    phones, size = build_phone_payload()
+    return jsonify({"phones": phones, "size": size, "updated_at": utc_now_iso()})
 
 
 def update_status(event: str):
@@ -337,8 +347,8 @@ def update_status(event: str):
         return jsonify(ok=False, error="invalid mac"), 400
 
     with state_lock:
-        user_config = load_user_config()
-        ensure_user(mac, user_config)
+        user_config, slots = load_user_config()
+        ensure_user(mac, user_config, slots)
         statuses = load_statuses()
         phone = upsert_phone(statuses, mac)
         phone.update(change)
@@ -489,6 +499,38 @@ def create_admin_app() -> Flask:
     def settings():
         return render_template("settings.html")
 
+    @flask_app.get("/api/status")
+    def admin_status():
+        with state_lock:
+            config, statuses = current_config()
+        return jsonify({mac: tile_status(statuses.get(mac, {})) for mac in config["users"]})
+
+    @flask_app.post("/api/update")
+    def start_update():
+        password = os.getenv("UPDATE_PASSWORD", "")
+        if not password:
+            return jsonify(error="Bitte einmal install.sh auf dem Server ausführen."), 503
+        if not request.is_json or not request.content_length or request.content_length > 1024:
+            return jsonify(error="Ungültige Anfrage."), 400
+        data = request.get_json(silent=True)
+        supplied = data.get("password") if isinstance(data, dict) else None
+        if not isinstance(supplied, str) or not supplied.isascii() or not compare_digest(supplied, password):
+            return jsonify(error="Update-Passwort falsch."), 403
+        try:
+            subprocess.run(["systemctl", "start", "--no-block", "dnd-monitor-update.service"],
+                           timeout=5, check=True)
+        except (OSError, subprocess.SubprocessError):
+            return jsonify(error="Update-Dienst konnte nicht starten."), 503
+        return jsonify(ok=True), 202
+
+    @flask_app.get("/api/update")
+    def update_status_info():
+        status = DATA_DIR / "update-state"
+        result = status.read_text().strip() if status.exists() else "idle"
+        response = jsonify(state=result, stamp=status.stat().st_mtime_ns if status.exists() else 0)
+        response.cache_control.no_store = True
+        return response
+
     @flask_app.route("/api/config", methods=["GET", "PUT", "POST"])
     def configuration():
         if request.method in ("POST", "PUT"):
@@ -497,24 +539,23 @@ def create_admin_app() -> Flask:
             try:
                 payload = json.loads(request.data, object_pairs_hook=unique_fields)
                 users = validate_users(payload)
+                slots = layout(payload, users)
             except (json.JSONDecodeError, UnicodeError, RecursionError):
                 return jsonify(error="Ungültige JSON-Datei."), 400
             except ValueError as exc:
                 return jsonify(error=str(exc)), 400
             if request.method == "POST":
-                return jsonify(users=users)  # Importvorschau
+                return jsonify(users=users, slots=slots)  # Importvorschau
 
         with state_lock:
-            current = load_user_config()
-            for mac in load_statuses():
-                current.setdefault(mac, {"name": mac, "id": None})
+            current, _ = current_config()
             revision = hashlib.sha256(json.dumps(current, sort_keys=True).encode()).hexdigest()
             if request.method == "PUT":
                 if not request.if_match.contains(revision):
                     return jsonify(error="Konfiguration geändert. Bitte Seite neu laden."), 409
-                save_user_config(users)
+                save_user_config(users, slots)
                 return jsonify(ok=True)
-            response = jsonify(users=current)
+            response = jsonify(current)
             response.set_etag(revision)
             response.cache_control.no_store = True
             return response

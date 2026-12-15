@@ -23,3 +23,15 @@ article:hover { border-color:#405068; }
 article.selected { border-color:#80e6ca; background:#153936; }
 .position { padding:4px 10px; margin-bottom:8px; font-size:14px; }
 .position[aria-pressed=true] { background:#80e6ca; color:#102120; }
+#hidden { margin-bottom:2rem; }
+#hidden:empty::after { content:"Keine ausgeblendeten Telefone"; color:#b5c3d6; }
+.empty { background:transparent; border:2px dashed #405068; min-height:130px; }
+.empty header,.empty input,.empty strong { display:none; }
+.toggle { margin-top:10px; padding:6px 10px; font-size:14px; display:block; }
+strong { font-size:13px; font-weight:500; float:right; margin-top:6px; }
+strong::before { content:""; display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:6px; background:#98a3b5; }
+.free::before { background:#24d959; }
+.busy::before { background:#f4d134; }
+.dnd::before { background:#ff545a; }
+article.target { border-color:#80e6ca; }
+form { display:flex; flex-wrap:wrap; gap:8px; }

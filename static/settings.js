@@ -4,25 +4,29 @@ const file = document.querySelector("#file");
 const save = document.querySelector("#save");
 const upload = document.querySelector("#import");
 const download = document.querySelector("#export");
-let rows = [];
+const hiddenGrid = document.querySelector("#hidden");
+const add = document.querySelector("#add");
+let users = {};
+let slots = [];
 let revision;
 let dirty = false;
 let dragging;
-let selectedIndex = null;
+let selected = null;
+let statuses = {};
 const hint = document.querySelector("#hint");
 const defaultHint = hint.textContent;
 const dashboard = new URL("/", location.href);
 dashboard.port = "5000";
 document.querySelector("#dashboard").href = dashboard.href;
 
-function select(index) {
-  selectedIndex = index;
-  Array.from(grid.children).forEach((card, i) => {
-    card.classList.toggle("selected", index === i);
-    card.querySelector(".position").setAttribute("aria-pressed", String(index === i));
+function select(mac) {
+  selected = mac;
+  document.querySelectorAll("article").forEach(card => {
+    const active = card.dataset.mac === mac;
+    card.classList.toggle("selected", active);
+    card.querySelector(".position").setAttribute("aria-pressed", String(active));
   });
-  hint.textContent = index === null ? defaultHint :
-    "Platz " + (index + 1) + " ausgewählt. Zielplatz anklicken oder erneut klicken zum Abbrechen.";
+  hint.textContent = mac ? users[mac].name + " · Zielplatz wählen oder mit Esc abbrechen." : defaultHint;
 }
 
 document.addEventListener("keydown", event => {
@@ -35,50 +39,48 @@ function changed(text = "Ungespeicherte Änderungen") {
   message.textContent = text;
 }
 
-function move(from, to) {
-  if (from === to || to < 0 || to >= rows.length) return;
-  rows.splice(to, 0, rows.splice(from, 1)[0]);
-  rows.forEach((row, i) => row.id = i + 1);
+function redraw() {
   render();
-  grid.children[to].querySelector("input").focus();
   changed();
 }
 
-function render() {
-  grid.replaceChildren();
-  select(null);
-  rows.forEach((row, i) => {
-    const card = document.querySelector("template").content.firstElementChild.cloneNode(true);
-    card.querySelector("small").textContent = row.mac;
-    const input = card.querySelector("input");
-    input.value = row.name;
-    input.setAttribute("aria-label", "Name für " + row.mac);
-    input.oninput = () => {
-      row.name = input.value;
-      changed();
-    };
-    const [position, prev, next] = card.querySelectorAll("button");
-    position.textContent = "Platz " + (i + 1);
-    card.onclick = event => {
-      if (event.target.closest("input, button:not(.position)")) return;
-      if (selectedIndex === null) select(i);
-      else if (selectedIndex === i) select(null);
-      else move(selectedIndex, i);
-    };
-    prev.disabled = i === 0;
-    next.disabled = i === rows.length - 1;
-    prev.onclick = () => move(i, i - 1);
-    next.onclick = () => move(i, i + 1);
-    const grip = card.querySelector("span");
-    grip.ondragstart = event => {
-      select(null);
-      dragging = i;
-      event.dataTransfer.setData("text/plain", row.mac);
-      event.dataTransfer.setDragImage(card, 20, 20);
-    };
-    grip.ondragend = () => { dragging = undefined; };
+function move(mac, to) {
+  const from = slots.indexOf(mac);
+  if (from === to || to < 0 || to >= slots.length) return;
+  if (from >= 0) slots[from] = slots[to];
+  else if (slots[to]) {
+    message.textContent = "Bitte einen freien Platz wählen oder hinzufügen.";
+    return;
+  }
+  slots[to] = mac;
+  redraw();
+  grid.children[to].querySelector(".position").focus();
+}
+
+function updateDots() {
+  const labels = {free:"Frei", busy:"Im Gespräch", dnd:"DND", unknown:"Unbekannt"};
+  document.querySelectorAll("article[data-mac]").forEach(card => {
+    const state = statuses[card.dataset.mac] || "unknown";
+    const dot = card.querySelector("strong");
+    dot.className = state;
+    dot.textContent = labels[state];
+  });
+}
+
+function cardFor(mac, i) {
+  const card = document.querySelector("template").content.firstElementChild.cloneNode(true);
+  const [position, prev, next, toggle] = card.querySelectorAll("button");
+  const hidden = i < 0;
+  position.textContent = hidden ? "Auswählen" : "Platz " + (i + 1);
+  card.onclick = event => {
+    if (event.target.closest("input, button:not(.position)")) return;
+    if (selected && selected === mac) select(null);
+    else if (selected && !hidden) move(selected, i);
+    else if (mac) select(mac);
+  };
+  if (!hidden) {
     card.ondragover = event => {
-      if (dragging === undefined) return;
+      if (!dragging) return;
       event.preventDefault();
       card.classList.add("target");
     };
@@ -86,24 +88,65 @@ function render() {
     card.ondrop = event => {
       event.preventDefault();
       card.classList.remove("target");
-      if (dragging !== undefined) move(dragging, i);
-      dragging = undefined;
+      if (dragging) move(dragging, i);
+      dragging = null;
     };
-    grid.append(card);
-  });
+  }
+  if (!mac) {
+    card.classList.add("empty");
+    toggle.textContent = "Freien Platz entfernen";
+    toggle.onclick = () => { slots.splice(i, 1); redraw(); };
+    return card;
+  }
+  card.dataset.mac = mac;
+  card.querySelector("small").textContent = mac;
+  const input = card.querySelector("input");
+  input.value = users[mac].name;
+  input.setAttribute("aria-label", "Name für " + mac);
+  input.oninput = () => { users[mac].name = input.value; changed(); };
+  prev.hidden = next.hidden = hidden;
+  prev.disabled = i === 0;
+  next.disabled = i === slots.length - 1;
+  prev.onclick = () => move(mac, i - 1);
+  next.onclick = () => move(mac, i + 1);
+  toggle.textContent = hidden ? "Einblenden" : "Ausblenden";
+  toggle.onclick = () => {
+    if (hidden) {
+      const free = slots.indexOf(null);
+      if (free < 0) slots.push(mac);
+      else slots[free] = mac;
+    } else slots[i] = null;
+    redraw();
+  };
+  const grip = card.querySelector("span");
+  grip.ondragstart = event => {
+    select(null);
+    dragging = mac;
+    event.dataTransfer.setData("text/plain", mac);
+    event.dataTransfer.setDragImage(card, 20, 20);
+  };
+  grip.ondragend = () => { dragging = null; };
+  return card;
 }
 
-function display(users) {
-  rows = Object.entries(users).map(([mac, entry]) => ({ mac, ...entry }));
-  rows.sort((a,b) => (a.id ?? 1000000) - (b.id ?? 1000000)
-    || (a.name.toLowerCase() < b.name.toLowerCase() ? -1 :
-        a.name.toLowerCase() > b.name.toLowerCase() ? 1 : a.mac.localeCompare(b.mac)));
+function render() {
+  select(null);
+  grid.replaceChildren(...slots.map(cardFor));
+  const visible = new Set(slots);
+  hiddenGrid.replaceChildren(...Object.keys(users).filter(mac => !visible.has(mac)).map(mac => cardFor(mac, -1)));
+  updateDots();
+}
+
+add.onclick = () => { slots.push(null); redraw(); };
+
+function display(config) {
+  users = config.users;
+  slots = config.slots;
   render();
 }
 
 function payload() {
-  const users = Object.fromEntries(rows.map(({mac, name, id}) => [mac, {name, id}]));
-  return JSON.stringify({ users }, null, 2);
+  return JSON.stringify({ users, slots }, null, 2);
 }
 
 async function requestConfig(method = "GET", body) {
@@ -113,19 +156,19 @@ async function requestConfig(method = "GET", body) {
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || "Konfiguration nicht verfügbar.");
   if (method === "GET") revision = response.headers.get("ETag");
-  return data.users;
+  return data;
 }
 
 async function perform(action) {
-  upload.disabled = download.disabled = save.disabled = grid.inert = true;
+  upload.disabled = download.disabled = save.disabled = add.disabled = hiddenGrid.inert = grid.inert = true;
   try {
     await action();
   } catch (error) {
     message.textContent = error.message;
   } finally {
-    grid.inert = false;
-    upload.disabled = !revision;
-    download.disabled = !rows.length;
+    hiddenGrid.inert = grid.inert = false;
+    add.disabled = upload.disabled = !revision;
+    download.disabled = !revision;
     save.disabled = !dirty;
   }
 }
@@ -136,9 +179,9 @@ file.onchange = () => perform(async () => {
   file.value = "";
   if (!selected) return;
   if (selected.size > 1048576) throw new Error("Die Datei darf maximal 1 MB groß sein.");
-  const users = await requestConfig("POST", await selected.text());
+  const preview = await requestConfig("POST", await selected.text());
   if (dirty && !confirm("Ungespeicherte Änderungen verwerfen?")) return;
-  display(users);
+  display(preview);
   changed("Vorschau · Speichern ersetzt die bisherige Konfiguration. Telefonstatus bleiben erhalten.");
 });
 
@@ -169,5 +212,70 @@ window.onbeforeunload = event => {
 
 perform(async () => {
   display(await requestConfig());
-  message.textContent = rows.length ? rows.length + " Telefone" : "Noch keine Telefone. JSON importieren oder ein Telefon melden lassen.";
+  message.textContent = Object.keys(users).length ? Object.keys(users).length + " Telefone" : "Noch keine Telefone. JSON importieren oder ein Telefon melden lassen.";
 });
+
+async function pollStatus() {
+  try {
+    const response = await fetch("/api/status", {cache:"no-store"});
+    if (!response.ok) throw new Error();
+    statuses = await response.json();
+    if (revision && !grid.inert && !dirty && !selected && !dragging &&
+        !document.activeElement.closest("article") &&
+        Object.keys(statuses).some(mac => !Object.hasOwn(users, mac))) {
+      await perform(async () => {
+        display(await requestConfig());
+        message.textContent = "Neue Telefone unter „Ausgeblendet“.";
+      });
+    }
+  } catch {
+    statuses = {};
+  }
+  updateDots();
+  setTimeout(pollStatus, 3000);
+}
+pollStatus();
+
+const form = document.querySelector("form");
+const result = document.querySelector("#result");
+async function updateState() {
+  const response = await fetch("/api/update", {cache:"no-store", signal:AbortSignal.timeout(5000)});
+  if (!response.ok) throw new Error("Update-Status nicht erreichbar.");
+  return response.json();
+}
+
+form.onsubmit = async event => {
+  event.preventDefault();
+  if (dirty) {
+    result.textContent = "Bitte zuerst die Änderungen speichern.";
+    return;
+  }
+  if (!confirm("Aktuelle Version von GitHub installieren? Die Anzeigen werden kurz unterbrochen.")) return;
+  form.inert = true;
+  try {
+    const previous = await updateState();
+    const response = await fetch("/api/update", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({password:form.querySelector("input").value})
+    });
+    if (!response.ok) throw new Error((await response.json()).error);
+    result.textContent = "Update läuft …";
+    for (let i = 0; i < 150; i++) {
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      let info;
+      try { info = await updateState(); } catch { continue; } // Dienst startet neu
+      if (info.stamp === previous.stamp || info.state === "running") continue;
+      if (info.state === "ok") {
+        result.textContent = "Update abgeschlossen. Bitte Seite neu laden.";
+        return;
+      }
+      if (info.state === "failed") throw new Error("Update fehlgeschlagen. Dienstprotokoll prüfen.");
+    }
+    throw new Error("Kein Ergebnis erhalten. Bitte Dienstprotokoll prüfen.");
+  } catch (error) {
+    result.textContent = error.message;
+  } finally {
+    form.reset();
+    form.inert = false;
+  }
+};

@@ -150,15 +150,21 @@ damit Telefone weiterhin Status senden können.
 Öffne die Verwaltung unter `http://<SERVER-IP>/` auf Port 80.
 Klicke auf eine Kachel und danach auf ihren Zielplatz. Ein erneuter Klick auf dieselbe Kachel bricht die Auswahl ab.
 Bearbeite die Namen direkt und ziehe eine Kachel am Griff auf ihre Zielposition.
-Auf dem Tablet kannst du die Pfeiltasten verwenden. Verschieben nummeriert die
-IDs in Leserichtung neu. Je nach Bildschirmbreite erscheinen 4, 2 oder 1 Kachel pro Zeile.
+Auf dem Tablet kannst du die Pfeiltasten verwenden. Belegte Plätze werden getauscht.
+Mit **+ Freier Platz** ergänzt du eine Lücke am Ende. Beim Verschieben auf eine
+Lücke bleibt der alte Platz frei. Entfernen eines freien Platzes rückt den Rest auf.
+**Ausblenden** lässt den Platz frei. **Einblenden** nutzt die erste Lücke oder
+hängt das Telefon an. Alternativ ein ausgeblendetes Telefon direkt auf einen
+freien Platz ziehen. Neue Telefone bleiben bis dahin ausgeblendet.
+Der Statuspunkt zeigt alle drei Sekunden Frei (grün), Im Gespräch (gelb),
+DND (rot) oder Unbekannt (grau). Je nach Bildschirmbreite erscheinen 4, 2 oder 1 Kachel pro Zeile.
 Nach **Speichern** aktualisieren sich beide Dashboards innerhalb von etwa drei Sekunden.
 
 **Exportieren** lädt den aktuellen Bearbeitungsstand als `users.json` herunter.
 **Importieren** prüft eine JSON-Datei bis 1 MB und zeigt eine Vorschau.
 Erst **Speichern** ersetzt die Namens- und Sortierkonfiguration. Bestehende
 Statusdaten bleiben erhalten. Telefone mit Status, die im Import fehlen,
-erscheinen weiter unter ihrer MAC-Adresse. Zugangsdaten sind im Export nicht enthalten.
+erscheinen ausgeblendet unter ihrer MAC-Adresse. Zugangsdaten sind im Export nicht enthalten.
 
 Port 80 erlaubt die Verwaltung ohne Anmeldung. Beschränke den Zugriff auf
 vertrauenswürdige Geräte. Auf den Ports 5000 und 5001 ist die Verwaltung gesperrt.
@@ -186,7 +192,14 @@ Beispiel:
 }
 ```
 
-### Bedeutung der `id`
+### Bedeutung der `id` und der Plätze
+
+Bei alten Dateien ohne `slots` bestimmt die ID die Sortierung. Nach dem Speichern
+ist `slots` maßgeblich. Beispiel für zwei Telefone mit einer Lücke dazwischen
+ist `"slots": ["00041393C660", null, "00041393C661"]` neben `users`.
+Telefone ohne Platz sind ausgeblendet. Export und Import erhalten auch leere Randplätze.
+
+Für die alte Sortierung gilt
 
 - `1` = links oben
 - danach fortlaufend in Leserichtung
@@ -265,6 +278,20 @@ htop
 ---
 
 ## Update
+
+Für die erste Installation der Web-Update-Funktion einmal als root das
+folgende Konsolenupdate durchführen. Das Update-Passwort steht anschließend
+in `/opt/dnd-monitor/config/update.env`. Nur den Wert hinter dem Gleichheitszeichen
+in der Verwaltung unter **Software-Update** eingeben und bestätigen.
+Das Passwort ist unabhängig vom Login auf Port 5001. HTTP überträgt es im
+Klartext. Die Verwaltung nur im geschützten Netz oder über einen TLS-Proxy nutzen.
+
+Der separate systemd-Dienst holt `main` von GitHub per Fast-forward, installiert
+Python-Abhängigkeiten, startet den Monitor neu und prüft alle drei Ports.
+Voraussetzung ist ein sauberer Checkout auf `main` mit GitHub-Lesezugriff.
+Bei Fehlern `journalctl -u dnd-monitor-update -n 50 --no-pager` prüfen.
+Kein automatisches Rollback. Änderungen an Systempaketen oder systemd-Units
+erfordern weiterhin das Konsolenupdate.
 
 ```bash
 cd /opt/dnd-monitor

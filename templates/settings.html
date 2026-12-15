@@ -13,6 +13,7 @@
     <h1>Kacheln verwalten</h1>
     <p id="hint" aria-live="polite">Kachel anklicken, dann den Zielplatz wählen. Alternativ am Griff ziehen. Namen direkt im Feld ändern.</p>
     <nav>
+      <button id="add">+ Freier Platz</button>
       <button id="import">Importieren</button>
       <input hidden type="file" id="file" accept=".json,application/json">
       <button id="export">Exportieren</button>
@@ -20,14 +21,21 @@
     </nav>
     <p role="status">Lade Telefone …</p>
     <section></section>
+    <h2>Ausgeblendet</h2>
+    <p>Neue Telefone erscheinen hier. Zum Einblenden auf einen freien Platz ziehen oder „Einblenden“ wählen.</p>
+    <section id="hidden"></section>
+    <h2>Software-Update</h2>
+    <form><input type="password" placeholder="Update-Passwort" aria-label="Update-Passwort" required autocomplete="off"> <button>Update starten</button></form>
+    <p id="result" aria-live="polite"></p>
   </main>
   <template>
     <article>
-      <button class="position" aria-pressed="false"></button><header><span draggable="true" title="Verschieben">⠿</span><small></small>
+      <button class="position" aria-pressed="false"></button> <strong></strong><header><span draggable="true" title="Verschieben">⠿</span><small></small>
         <button aria-label="Eine Position zurück">←</button>
         <button aria-label="Eine Position vor">→</button>
       </header>
       <input maxlength="120" required>
+      <button class="toggle"></button>
     </article>
   </template>
 </body>

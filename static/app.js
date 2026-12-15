@@ -28,6 +28,10 @@ function render(phones = latestPhones) {
 
   grid.innerHTML = "";
   for (const phone of phones) {
+    if (!phone) {
+      grid.append(document.createElement("div"));
+      continue;
+    }
     const tile = document.createElement("article");
     tile.className = `tile ${phone.status}`;
 
@@ -79,7 +83,9 @@ function render(phones = latestPhones) {
 async function refresh() {
   const response = await fetch("/api/phones", { cache: "no-store" });
   const payload = await response.json();
-  render(payload.phones || []);
+  const slots = Array(payload.size ?? payload.phones.length).fill(null);
+  payload.phones.forEach((phone, i) => slots[phone.position ?? i] = phone);
+  render(slots);
 }
 
 window.addEventListener("resize", () => render());

@@ -15,6 +15,7 @@ if systemctl list-unit-files | grep -q '^dnd-monitor.service'; then
 fi
 
 rm -f "$SERVICE_FILE"
+rm -f /etc/systemd/system/dnd-monitor-update.service
 systemctl daemon-reload
 
 if [[ -d "$APP_DIR" ]]; then
