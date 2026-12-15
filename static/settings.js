@@ -246,8 +246,10 @@ pollStatus();
 
 const update = document.querySelector("#update");
 const result = document.querySelector("#result");
-async function updateState() {
-  const response = await fetch("/api/update", {cache:"no-store", signal:window.AbortSignal?.timeout?.(5000)});
+const checkButton = document.querySelector("#check-update");
+async function updateState(force = false) {
+  const headers = force ? {"X-DND-Update":"check"} : {};
+  const response = await fetch("/api/update", {headers, cache:"no-store", signal:window.AbortSignal?.timeout?.(5000)});
   if (!response.ok) throw new Error("Update-Status nicht erreichbar.");
   return response.json();
 }
@@ -277,16 +279,26 @@ function showRelease(state, version) {
 let timer;
 let installing = false;
 
-async function checkUpdate() {
+checkButton.onclick = () => {
+  clearTimeout(timer);
+  showRelease("checking");
+  result.textContent = labels.checking;
+  checkUpdate(true);
+};
+
+async function checkUpdate(force = false) {
+  checkButton.disabled = update.disabled = true;
   let delay = 30000;
   try {
-    const info = await updateState();
+    const info = await updateState(force);
     if (installing) return;
     showRelease(info.check, info.version);
     update.disabled = info.check !== "available";
     result.textContent = labels[info.check] || "Status unbekannt.";
-    if (["checking", "running", "starting"].includes(info.check)) delay = 2000;
+    checkButton.disabled = ["checking", "running", "starting"].includes(info.check);
+    if (checkButton.disabled) delay = 2000;
   } catch (error) {
+    checkButton.disabled = false;
     showRelease("error");
     update.disabled = true;
     result.textContent = error.message;
@@ -303,7 +315,7 @@ update.onclick = async () => {
   }
   if (!confirm("Neue Version installieren? Die Anzeigen werden kurz unterbrochen.")) return;
   clearTimeout(timer);
-  installing = update.disabled = true;
+  installing = checkButton.disabled = update.disabled = true;
   showRelease("starting");
   try {
     const previous = await updateState();
@@ -330,7 +342,7 @@ update.onclick = async () => {
     showRelease("failed");
     result.textContent = error.message;
   } finally {
-    installing = false;
+    installing = checkButton.disabled = false;
     timer = setTimeout(checkUpdate, 30000);
   }
 };

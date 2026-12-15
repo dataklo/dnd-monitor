@@ -77,3 +77,20 @@ class MonitorTest(unittest.TestCase):
                 response = client.get("/api/phones")
                 self.assertTrue(response.cache_control.no_store)
                 self.assertEqual([x["display_name"] for x in response.json["phones"]], expected)
+
+    def test_manual_check(self):
+        with patch.dict(self.g, check_main=lambda: "current"):
+            def wait_for_result():
+                for _ in range(100):
+                    status = self.admin.get("/api/update").json["check"]
+                    if status != "checking":
+                        return status
+                    time.sleep(0.01)
+                self.fail("Update-Prüfung nicht abgeschlossen")
+
+            self.assertEqual(wait_for_result(), "current")
+            self.g["check_main"] = lambda: "available"
+            self.assertEqual(wait_for_result(), "current")
+            response = self.admin.get("/api/update", headers={"X-DND-Update": "check"})
+            self.assertEqual(response.json["check"], "checking")
+            self.assertEqual(wait_for_result(), "available")

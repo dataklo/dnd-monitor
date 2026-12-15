@@ -526,9 +526,10 @@ class UpdateCheck:
             self.status = status
             self.until = time.monotonic() + (60 if status == "error" else 300)
 
-    def get(self):
+    def get(self, *, force=False):
         with self.lock:
-            if self.status != "checking" and time.monotonic() >= self.until:
+            expired = time.monotonic() >= self.until
+            if self.status != "checking" and (expired or (force and self.status != "starting")):
                 self.status = "checking"
                 Thread(target=self.refresh, daemon=True).start()
             return self.status
@@ -599,7 +600,9 @@ def create_admin_app() -> Flask:
     @flask_app.get("/api/update")
     def update_status_info():
         state, stamp = update_state()
-        check = "running" if state == "running" else updates.get()
+        check = "running" if state == "running" else updates.get(
+            force=request.headers.get("X-DND-Update") == "check"
+        )
         response = jsonify(state=state, stamp=stamp, check=check, version=version)
         response.cache_control.no_store = True
         return response
