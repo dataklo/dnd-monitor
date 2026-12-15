@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import subprocess
+import time
 import hashlib
 import re
 import tempfile
@@ -330,7 +331,9 @@ def build_phone_payload():
 
 def phones_response():
     phones, size = build_phone_payload()
-    return jsonify({"phones": phones, "size": size, "updated_at": utc_now_iso()})
+    response = jsonify(phones=phones, size=size, updated_at=utc_now_iso())
+    response.cache_control.no_store = True
+    return response
 
 
 def update_status(event: str):
@@ -371,35 +374,31 @@ def trigger_phone_dnd(mac: str):
         statuses = load_statuses()
         phone = statuses.get(normalized_mac)
 
-    if not phone:
-        return jsonify({"ok": False, "error": "unknown mac"}), 404
+        if not phone:
+            return jsonify({"ok": False, "error": "unknown mac"}), 404
 
-    ip = str(phone.get("ip") or "").strip()
-    if not ip:
-        return jsonify({"ok": False, "error": "missing ip for mac"}), 400
+        ip = str(phone.get("ip") or "").strip()
+        if not ip:
+            return jsonify({"ok": False, "error": "missing ip for mac"}), 400
 
-    now = datetime.now(timezone.utc)
-    in_cooldown, remaining_seconds = is_in_cooldown(phone, now)
-    if in_cooldown:
-        return (
-            jsonify(
-                {
-                    "ok": False,
-                    "error": "cooldown active",
-                    "mac": normalized_mac,
-                    "ip": ip,
-                    "retry_after": remaining_seconds,
-                }
-            ),
-            429,
-        )
+        now = datetime.now(timezone.utc)
+        in_cooldown, remaining_seconds = is_in_cooldown(phone, now)
+        if in_cooldown:
+            return (
+                jsonify(
+                    {
+                        "ok": False,
+                        "error": "cooldown active",
+                        "mac": normalized_mac,
+                        "ip": ip,
+                        "retry_after": remaining_seconds,
+                    }
+                ),
+                429,
+            )
 
-    with state_lock:
-        statuses = load_statuses()
-        phone = statuses.get(normalized_mac)
-        if phone:
-            phone["last_dnd_trigger_at"] = now.isoformat()
-            save_statuses(statuses)
+        phone["last_dnd_trigger_at"] = now.isoformat()
+        save_statuses(statuses)
 
     ok, detail, status_code = trigger_dnd_webhook(ip)
     if not ok:
@@ -492,6 +491,57 @@ def create_app(*, read_only: bool = False, readonly_port: int | None = None) -> 
     return flask_app
 
 
+def check_main():
+    def git(*args):
+        return subprocess.run(
+            ["git", *args], cwd=BASE_DIR, check=True, capture_output=True,
+            text=True, timeout=20, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        ).stdout.strip()
+
+    if git("branch", "--show-current") != "main":
+        return "branch"
+    git("fetch", "--no-tags", "--no-write-fetch-head",
+        "https://github.com/dataklo/dnd-monitor.git",
+        "+refs/heads/main:refs/dnd-monitor/latest")
+    target = git("rev-parse", "refs/dnd-monitor/latest")
+    if target == git("rev-parse", "HEAD"):
+        return "current"
+    git("merge-base", "--is-ancestor", "HEAD", target)
+    git("diff", "--quiet", "HEAD", "--")
+    return "available"
+
+
+class UpdateCheck:
+    def __init__(self):
+        self.lock = Lock()
+        self.until = 0
+        self.status = "idle"
+
+    def refresh(self):
+        try:
+            status = check_main()
+        except (OSError, subprocess.SubprocessError):
+            status = "error"
+        with self.lock:
+            self.status = status
+            self.until = time.monotonic() + (60 if status == "error" else 300)
+
+    def get(self):
+        with self.lock:
+            if self.status != "checking" and time.monotonic() >= self.until:
+                self.status = "checking"
+                Thread(target=self.refresh, daemon=True).start()
+            return self.status
+
+    def claim(self):
+        with self.lock:
+            if self.status != "available" or time.monotonic() >= self.until:
+                return False
+            self.status = "starting"
+            self.until = time.monotonic() + 15
+            return True
+
+
 def create_admin_app() -> Flask:
     flask_app = Flask(__name__)
 
@@ -505,17 +555,27 @@ def create_admin_app() -> Flask:
             config, statuses = current_config()
         return jsonify({mac: tile_status(statuses.get(mac, {})) for mac in config["users"]})
 
+    updates = UpdateCheck()
+
+    def update_state():
+        status = DATA_DIR / "update-state"
+        try:
+            with status.open() as stream:
+                stamp = os.fstat(stream.fileno()).st_mtime
+                value = stream.read().strip()
+        except FileNotFoundError:
+            return "idle", 0
+        if value == "running" and time.time() - stamp > 330:
+            value = "failed"
+        return value, stamp
+
     @flask_app.post("/api/update")
     def start_update():
-        password = os.getenv("UPDATE_PASSWORD", "")
-        if not password:
-            return jsonify(error="Bitte einmal install.sh auf dem Server ausführen."), 503
-        if not request.is_json or not request.content_length or request.content_length > 1024:
-            return jsonify(error="Ungültige Anfrage."), 400
-        data = request.get_json(silent=True)
-        supplied = data.get("password") if isinstance(data, dict) else None
-        if not isinstance(supplied, str) or not supplied.isascii() or not compare_digest(supplied, password):
-            return jsonify(error="Update-Passwort falsch."), 403
+        # A browser from another origin cannot send this header without CORS.
+        if request.headers.get("X-DND-Update") != "start":
+            return jsonify(error="Ungültige Anfrage."), 403
+        if update_state()[0] == "running" or not updates.claim():
+            return jsonify(error="Kein neues Update bereit."), 409
         try:
             subprocess.run(["systemctl", "start", "--no-block", "dnd-monitor-update.service"],
                            timeout=5, check=True)
@@ -525,9 +585,9 @@ def create_admin_app() -> Flask:
 
     @flask_app.get("/api/update")
     def update_status_info():
-        status = DATA_DIR / "update-state"
-        result = status.read_text().strip() if status.exists() else "idle"
-        response = jsonify(state=result, stamp=status.stat().st_mtime_ns if status.exists() else 0)
+        state, stamp = update_state()
+        check = "running" if state == "running" else updates.get()
+        response = jsonify(state=state, stamp=stamp, check=check)
         response.cache_control.no_store = True
         return response
 
@@ -571,9 +631,9 @@ admin_app = create_admin_app()
 if __name__ == "__main__":
     ensure_dirs()
     # Bind all listeners before serving so systemd detects port conflicts.
-    dashboard = make_server("0.0.0.0", 5000, app)
-    readonly = make_server("0.0.0.0", 5001, readonly_app)
-    admin = make_server("0.0.0.0", 80, admin_app)
+    dashboard = make_server("0.0.0.0", 5000, app, threaded=True)
+    readonly = make_server("0.0.0.0", 5001, readonly_app, threaded=True)
+    admin = make_server("0.0.0.0", 80, admin_app, threaded=True)
     for server in (readonly, admin):
         Thread(target=server.serve_forever, daemon=True).start()
     dashboard.serve_forever()

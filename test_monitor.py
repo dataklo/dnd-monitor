@@ -1,5 +1,4 @@
-import os
-import secrets
+import time
 import shutil
 import tempfile
 import unittest
@@ -17,6 +16,7 @@ class MonitorTest(unittest.TestCase):
         module = run_path(str(root / "app.py"))
         g = module["current_config"].__globals__
         g["DEFAULT_CONFIG_FILE"] = g["CONFIG_FILE"] = root / "config/users.json"
+        self.g = g
         self.admin = module["admin_app"].test_client()
         self.dashboard = module["app"].test_client()
         self.readonly = module["readonly_app"].test_client()
@@ -49,14 +49,31 @@ class MonitorTest(unittest.TestCase):
 
     @patch("subprocess.run")
     def test_update(self, run):
-        password = secrets.token_urlsafe()
-        with patch.dict(os.environ, UPDATE_PASSWORD=password):
+        headers = {"X-DND-Update": "start"}
+        for client in (self.dashboard, self.readonly):
+            self.assertEqual(client.post("/api/update", headers=headers).status_code, 404)
+        self.assertEqual(self.admin.post("/api/update", json={}).status_code, 403)
+        self.assertEqual(self.admin.post("/api/update", headers=headers).status_code, 409)
+        run.assert_not_called()
+        with patch.dict(self.g, check_main=lambda: "available"):
+            for _ in range(100):
+                if self.admin.get("/api/update").json["check"] == "available":
+                    break
+                time.sleep(0.01)
+            self.assertEqual(self.admin.post("/api/update", headers=headers).status_code, 202)
+            self.assertEqual(self.admin.post("/api/update", headers=headers).status_code, 409)
+        run.assert_called_once_with(
+            ["systemctl", "start", "--no-block", "dnd-monitor-update.service"],
+            timeout=5, check=True)
+
+    def test_live_changes(self):
+        first, second = "000000000001", "000000000002"
+        users = {first: "A", second: "B"}
+        for slots, expected in [([first, second], ["A", "B"]),
+                                ([second, first], ["B", "A"]),
+                                ([None, first], ["A"])]:
+            self.assertEqual(self.save({"users": users, "slots": slots}).status_code, 200)
             for client in (self.dashboard, self.readonly):
-                self.assertEqual(client.post("/api/update", json={}).status_code, 404)
-            self.assertEqual(self.admin.post("/api/update", json={}).status_code, 403)
-            run.assert_not_called()
-            response = self.admin.post("/api/update", json={"password": password})
-            self.assertEqual(response.status_code, 202)
-            run.assert_called_once_with(
-                ["systemctl", "start", "--no-block", "dnd-monitor-update.service"],
-                timeout=5, check=True)
+                response = client.get("/api/phones")
+                self.assertTrue(response.cache_control.no_store)
+                self.assertEqual([x["display_name"] for x in response.json["phones"]], expected)

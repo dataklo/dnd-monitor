@@ -81,13 +81,21 @@ function render(phones = latestPhones) {
 }
 
 async function refresh() {
-  const response = await fetch("/api/phones", { cache: "no-store" });
-  const payload = await response.json();
-  const slots = Array(payload.size ?? payload.phones.length).fill(null);
-  payload.phones.forEach((phone, i) => slots[phone.position ?? i] = phone);
-  render(slots);
+  try {
+    const response = await fetch("/api/phones", {
+      cache: "no-store", signal: window.AbortSignal?.timeout?.(6000)
+    });
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    const payload = await response.json();
+    const slots = Array(payload.size ?? payload.phones.length).fill(null);
+    payload.phones.forEach((phone, i) => slots[phone.position ?? i] = phone);
+    render(slots);
+  } catch (error) {
+    console.warn("Live-Ansicht konnte nicht aktualisiert werden", error);
+  } finally {
+    setTimeout(refresh, 1500);
+  }
 }
 
 window.addEventListener("resize", () => render());
 refresh();
-setInterval(refresh, 3000);

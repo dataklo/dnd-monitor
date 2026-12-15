@@ -92,9 +92,6 @@ fi
 
 echo
 echo "[5/7] systemd-Service schreiben ..."
-if [[ ! -s "$APP_DIR/config/update.env" ]]; then
-  (umask 077; python3 -c 'import secrets; print("UPDATE_PASSWORD=" + secrets.token_urlsafe(24))' > "$APP_DIR/config/update.env")
-fi
 cat > /etc/systemd/system/dnd-monitor-update.service <<EOS
 [Unit]
 Description=DND Monitor Software-Update
@@ -115,7 +112,6 @@ After=network.target
 Type=simple
 WorkingDirectory=$APP_DIR
 EnvironmentFile=-$READONLY_AUTH_FILE
-EnvironmentFile=$APP_DIR/config/update.env
 ExecStart=$VENV_DIR/bin/python $APP_DIR/app.py
 Restart=always
 RestartSec=3
@@ -145,7 +141,6 @@ Verwaltung (nur im vertrauenswürdigen Netz): http://<SERVER-IP>/
 Weboberfläche: http://<SERVER-IP>:5000
 Nur-Anzeige (mit Login): http://<SERVER-IP>:5001
 Login-Datei: $READONLY_AUTH_FILE
-Update-Passwort: $APP_DIR/config/update.env
 
 Hilfreiche Tools wurden installiert:
 - nano (Editor)

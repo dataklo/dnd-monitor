@@ -4,14 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Kacheln verwalten · DND Monitor</title>
-  <link rel="stylesheet" href="/static/settings.css">
-  <script defer src="/static/settings.js"></script>
+  <link rel="stylesheet" href="/static/settings.css?v=3">
+  <script defer src="/static/settings.js?v=3"></script>
 </head>
 <body>
   <main>
     <a id="dashboard">← Zum Dashboard</a>
     <h1>Kacheln verwalten</h1>
-    <p id="hint" aria-live="polite">Kachel anklicken, dann den Zielplatz wählen. Alternativ am Griff ziehen. Namen direkt im Feld ändern.</p>
+    <p id="hint" aria-live="polite">Kachel anklicken, dann den Zielplatz wählen. Alternativ am Griff ziehen. Platzänderungen werden automatisch gespeichert.</p>
     <nav>
       <button id="add">+ Freier Platz</button>
       <button id="import">Importieren</button>
@@ -25,7 +25,7 @@
     <p>Neue Telefone erscheinen hier. Zum Einblenden auf einen freien Platz ziehen oder „Einblenden“ wählen.</p>
     <section id="hidden"></section>
     <h2>Software-Update</h2>
-    <form><input type="password" placeholder="Update-Passwort" aria-label="Update-Passwort" required autocomplete="off"> <button>Update starten</button></form>
+    <button id="update" disabled>Update starten</button>
     <p id="result" aria-live="polite"></p>
   </main>
   <template>

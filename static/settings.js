@@ -10,6 +10,7 @@ let users = {};
 let slots = [];
 let revision;
 let dirty = false;
+let previewing = false;
 let dragging;
 let selected = null;
 let statuses = {};
@@ -41,7 +42,12 @@ function changed(text = "Ungespeicherte Änderungen") {
 
 function redraw() {
   render();
-  changed();
+  if (previewing) {
+    changed("Importvorschau · Mit Speichern übernehmen.");
+  } else {
+    changed("Speichere …");
+    save.click();
+  }
 }
 
 function move(mac, to) {
@@ -181,6 +187,7 @@ file.onchange = () => perform(async () => {
   if (selected.size > 1048576) throw new Error("Die Datei darf maximal 1 MB groß sein.");
   const preview = await requestConfig("POST", await selected.text());
   if (dirty && !confirm("Ungespeicherte Änderungen verwerfen?")) return;
+  previewing = true;
   display(preview);
   changed("Vorschau · Speichern ersetzt die bisherige Konfiguration. Telefonstatus bleiben erhalten.");
 });
@@ -198,6 +205,7 @@ download.onclick = () => perform(async () => {
 save.onclick = () => perform(async () => {
   await requestConfig("PUT", payload());
   dirty = false;
+  previewing = false;
   revision = null;
   display(await requestConfig());
   message.textContent = "Gespeichert · Das Dashboard aktualisiert sich automatisch.";
@@ -236,34 +244,62 @@ async function pollStatus() {
 }
 pollStatus();
 
-const form = document.querySelector("form");
+const update = document.querySelector("#update");
 const result = document.querySelector("#result");
 async function updateState() {
-  const response = await fetch("/api/update", {cache:"no-store", signal:AbortSignal.timeout(5000)});
+  const response = await fetch("/api/update", {cache:"no-store", signal:window.AbortSignal?.timeout?.(5000)});
   if (!response.ok) throw new Error("Update-Status nicht erreichbar.");
   return response.json();
 }
 
-form.onsubmit = async event => {
-  event.preventDefault();
-  if (dirty) {
+const labels = {
+  current: "Die installierte Version ist aktuell.",
+  checking: "Prüfe GitHub …",
+  available: "Eine neue Version ist verfügbar.",
+  branch: "Updates benötigen den Git-Branch main.",
+  error: "Prüfung fehlgeschlagen. GitHub-Zugriff und lokale Änderungen prüfen.",
+  running: "Update läuft …",
+  starting: "Update wird gestartet …"
+};
+let timer;
+let installing = false;
+
+async function checkUpdate() {
+  let delay = 30000;
+  try {
+    const info = await updateState();
+    if (installing) return;
+    update.disabled = info.check !== "available";
+    result.textContent = labels[info.check] || "Status unbekannt.";
+    if (["checking", "running", "starting"].includes(info.check)) delay = 2000;
+  } catch (error) {
+    update.disabled = true;
+    result.textContent = error.message;
+  } finally {
+    if (!installing) timer = setTimeout(checkUpdate, delay);
+  }
+}
+checkUpdate();
+
+update.onclick = async () => {
+  if (dirty || grid.inert) {
     result.textContent = "Bitte zuerst die Änderungen speichern.";
     return;
   }
-  if (!confirm("Aktuelle Version von GitHub installieren? Die Anzeigen werden kurz unterbrochen.")) return;
-  form.inert = true;
+  if (!confirm("Neue Version installieren? Die Anzeigen werden kurz unterbrochen.")) return;
+  clearTimeout(timer);
+  installing = update.disabled = true;
   try {
     const previous = await updateState();
     const response = await fetch("/api/update", {
-      method:"POST", headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({password:form.querySelector("input").value})
+      method:"POST", headers:{"X-DND-Update":"start"}
     });
     if (!response.ok) throw new Error((await response.json()).error);
     result.textContent = "Update läuft …";
     for (let i = 0; i < 150; i++) {
       await new Promise(resolve => setTimeout(resolve, 2000));
       let info;
-      try { info = await updateState(); } catch { continue; } // Dienst startet neu
+      try { info = await updateState(); } catch { continue; }
       if (info.stamp === previous.stamp || info.state === "running") continue;
       if (info.state === "ok") {
         result.textContent = "Update abgeschlossen. Bitte Seite neu laden.";
@@ -275,7 +311,7 @@ form.onsubmit = async event => {
   } catch (error) {
     result.textContent = error.message;
   } finally {
-    form.reset();
-    form.inert = false;
+    installing = false;
+    timer = setTimeout(checkUpdate, 30000);
   }
 };

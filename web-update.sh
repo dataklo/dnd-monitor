@@ -12,6 +12,8 @@ export GIT_TERMINAL_PROMPT=0
 test "$(git branch --show-current)" = main
 git diff --quiet HEAD --
 git fetch https://github.com/dataklo/dnd-monitor.git refs/heads/main
+test "$(git rev-parse HEAD)" != "$(git rev-parse FETCH_HEAD)"
+git merge-base --is-ancestor HEAD FETCH_HEAD
 git merge --ff-only FETCH_HEAD
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python -m pip check

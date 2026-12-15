@@ -158,7 +158,9 @@ hängt das Telefon an. Alternativ ein ausgeblendetes Telefon direkt auf einen
 freien Platz ziehen. Neue Telefone bleiben bis dahin ausgeblendet.
 Der Statuspunkt zeigt alle drei Sekunden Frei (grün), Im Gespräch (gelb),
 DND (rot) oder Unbekannt (grau). Je nach Bildschirmbreite erscheinen 4, 2 oder 1 Kachel pro Zeile.
-Nach **Speichern** aktualisieren sich beide Dashboards innerhalb von etwa drei Sekunden.
+Verschieben, Platzänderungen sowie Ein- und Ausblenden speichern automatisch
+auch offene Namensänderungen. Beide Dashboards fragen alle 1,5 Sekunden neu ab.
+Für reine Namensänderungen und Importvorschauen **Speichern** wählen.
 
 **Exportieren** lädt den aktuellen Bearbeitungsstand als `users.json` herunter.
 **Importieren** prüft eine JSON-Datei bis 1 MB und zeigt eine Vorschau.
@@ -279,12 +281,13 @@ htop
 
 ## Update
 
-Für die erste Installation der Web-Update-Funktion einmal als root das
-folgende Konsolenupdate durchführen. Das Update-Passwort steht anschließend
-in `/opt/dnd-monitor/config/update.env`. Nur den Wert hinter dem Gleichheitszeichen
-in der Verwaltung unter **Software-Update** eingeben und bestätigen.
-Das Passwort ist unabhängig vom Login auf Port 5001. HTTP überträgt es im
-Klartext. Die Verwaltung nur im geschützten Netz oder über einen TLS-Proxy nutzen.
+Solange die Verwaltung geöffnet ist, prüft der Server beim Aufruf und danach
+etwa alle fünf Minuten den Branch `main` auf GitHub. Bei Fehlern versucht er
+es nach einer Minute erneut. Der graue Button wird nur bei einem neueren,
+per Fast-forward installierbaren Stand aktiv. Erst Klick und Bestätigung
+starten die Installation. Es ist kein Update-Passwort erforderlich.
+Wer Port 80 erreicht, kann das Update auslösen. Zugriff auf das Verwaltungsnetz
+beschränken. Die Anmeldung auf Port 5001 bleibt unverändert.
 
 Der separate systemd-Dienst holt `main` von GitHub per Fast-forward, installiert
 Python-Abhängigkeiten, startet den Monitor neu und prüft alle drei Ports.

@@ -13,6 +13,6 @@
     <script>
       window.DND_MONITOR_READONLY = {{ 'true' if read_only else 'false' }};
     </script>
-    <script src="{{ url_for('static', filename='app.js') }}"></script>
+    <script src="{{ url_for('static', filename='app.js', v=3) }}"></script>
   </body>
 </html>

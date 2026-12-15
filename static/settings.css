@@ -34,4 +34,5 @@ strong::before { content:""; display:inline-block; width:10px; height:10px; bord
 .busy::before { background:#f4d134; }
 .dnd::before { background:#ff545a; }
 article.target { border-color:#80e6ca; }
-form { display:flex; flex-wrap:wrap; gap:8px; }
+#update:disabled { background:#39404b; color:#c6cbd3; border-color:#505764; opacity:1; cursor:not-allowed; }
+#update:enabled { background:#80e6ca; color:#102120; font-weight:700; }
