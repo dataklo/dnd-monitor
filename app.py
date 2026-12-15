@@ -542,12 +542,23 @@ class UpdateCheck:
             return True
 
 
+def installed_version():
+    try:
+        return subprocess.run(
+            ["git", "rev-parse", "--short=7", "HEAD"], cwd=BASE_DIR,
+            capture_output=True, text=True, timeout=3, check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return "unbekannt"
+
+
 def create_admin_app() -> Flask:
+    version = installed_version()
     flask_app = Flask(__name__)
 
     @flask_app.get("/")
     def settings():
-        return render_template("settings.html")
+        return render_template("settings.html", version=version)
 
     @flask_app.get("/api/status")
     def admin_status():
