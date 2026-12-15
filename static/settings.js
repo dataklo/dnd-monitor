@@ -261,6 +261,19 @@ const labels = {
   running: "Update läuft …",
   starting: "Update wird gestartet …"
 };
+const badge = document.querySelector("#release-state");
+function showRelease(state, version) {
+  if (version) {
+    document.querySelectorAll(".revision").forEach(node => node.textContent = version);
+  }
+  badge.dataset.state = state;
+  badge.textContent = {
+    current: "Aktuell", available: "Update verfügbar", checking: "Prüfe …",
+    starting: "Update startet", running: "Update läuft", branch: "Anderer Branch",
+    error: "Prüfung fehlgeschlagen", failed: "Update fehlgeschlagen"
+  }[state] || "Unbekannt";
+}
+
 let timer;
 let installing = false;
 
@@ -269,10 +282,12 @@ async function checkUpdate() {
   try {
     const info = await updateState();
     if (installing) return;
+    showRelease(info.check, info.version);
     update.disabled = info.check !== "available";
     result.textContent = labels[info.check] || "Status unbekannt.";
     if (["checking", "running", "starting"].includes(info.check)) delay = 2000;
   } catch (error) {
+    showRelease("error");
     update.disabled = true;
     result.textContent = error.message;
   } finally {
@@ -289,12 +304,14 @@ update.onclick = async () => {
   if (!confirm("Neue Version installieren? Die Anzeigen werden kurz unterbrochen.")) return;
   clearTimeout(timer);
   installing = update.disabled = true;
+  showRelease("starting");
   try {
     const previous = await updateState();
     const response = await fetch("/api/update", {
       method:"POST", headers:{"X-DND-Update":"start"}
     });
     if (!response.ok) throw new Error((await response.json()).error);
+    showRelease("running");
     result.textContent = "Update läuft …";
     for (let i = 0; i < 150; i++) {
       await new Promise(resolve => setTimeout(resolve, 2000));
@@ -302,6 +319,7 @@ update.onclick = async () => {
       try { info = await updateState(); } catch { continue; }
       if (info.stamp === previous.stamp || info.state === "running") continue;
       if (info.state === "ok") {
+        showRelease(info.check, info.version);
         result.textContent = "Update abgeschlossen. Bitte Seite neu laden.";
         return;
       }
@@ -309,6 +327,7 @@ update.onclick = async () => {
     }
     throw new Error("Kein Ergebnis erhalten. Bitte Dienstprotokoll prüfen.");
   } catch (error) {
+    showRelease("failed");
     result.textContent = error.message;
   } finally {
     installing = false;

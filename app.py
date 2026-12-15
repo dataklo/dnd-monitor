@@ -558,7 +558,9 @@ def create_admin_app() -> Flask:
 
     @flask_app.get("/")
     def settings():
-        return render_template("settings.html", version=version)
+        response = Response(render_template("settings.html", version=version))
+        response.cache_control.no_store = True
+        return response
 
     @flask_app.get("/api/status")
     def admin_status():
@@ -598,7 +600,7 @@ def create_admin_app() -> Flask:
     def update_status_info():
         state, stamp = update_state()
         check = "running" if state == "running" else updates.get()
-        response = jsonify(state=state, stamp=stamp, check=check)
+        response = jsonify(state=state, stamp=stamp, check=check, version=version)
         response.cache_control.no_store = True
         return response
 

@@ -36,3 +36,13 @@ strong::before { content:""; display:inline-block; width:10px; height:10px; bord
 article.target { border-color:#80e6ca; }
 #update:disabled { background:#39404b; color:#c6cbd3; border-color:#505764; opacity:1; cursor:not-allowed; }
 #update:enabled { background:#80e6ca; color:#102120; font-weight:700; }
+
+.topbar, .release { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+.topbar { justify-content:space-between; }
+.release code { background:#253043; padding:4px 8px; border-radius:6px; white-space:nowrap; }
+#release-state { color:#b5c3d6; text-decoration:none; font-size:14px; }
+#release-state:hover { text-decoration:underline; }
+#release-state::before { content:""; display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:7px; background:currentColor; }
+#release-state[data-state=current] { color:#54e88d; }
+#release-state[data-state=available] { color:#f4d134; }
+#release-state:is([data-state=error],[data-state=failed]) { color:#ff8585; }

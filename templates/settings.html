@@ -4,12 +4,19 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Kacheln verwalten · DND Monitor</title>
-  <link rel="stylesheet" href="/static/settings.css?v=3">
-  <script defer src="/static/settings.js?v=3"></script>
+  <link rel="stylesheet" href="/static/settings.css?v={{ version }}">
+  <script defer src="/static/settings.js?v={{ version }}"></script>
 </head>
 <body>
   <main>
-    <a id="dashboard">← Zum Dashboard</a>
+    <div class="topbar">
+      <a id="dashboard">← Zum Dashboard</a>
+      <div class="release">
+        <b>DND Monitor</b>
+        <code>Version <output class="revision">{{ version }}</output></code>
+        <a href="#software" id="release-state" aria-live="polite">Prüfe …</a>
+      </div>
+    </div>
     <h1>Kacheln verwalten</h1>
     <p id="hint" aria-live="polite">Kachel anklicken, dann den Zielplatz wählen. Alternativ am Griff ziehen. Platzänderungen werden automatisch gespeichert.</p>
     <nav>
@@ -24,8 +31,8 @@
     <h2>Ausgeblendet</h2>
     <p>Neue Telefone erscheinen hier. Zum Einblenden auf einen freien Platz ziehen oder „Einblenden“ wählen.</p>
     <section id="hidden"></section>
-    <h2>Software-Update</h2>
-    <p>Installierte Version <code>{{ version }}</code></p>
+    <h2 id="software">Software-Update</h2>
+    <p>Installierte Version <code class="revision">{{ version }}</code></p>
     <button id="update" disabled>Update starten</button>
     <p id="result" aria-live="polite"></p>
   </main>
