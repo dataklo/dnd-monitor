@@ -18,9 +18,22 @@
       </div>
     </div>
     <h1>Kacheln verwalten</h1>
+    <details id="actions">
+      <summary>Snom-Aktions-URLs zum Kopieren</summary>
+      <p>Am Telefon in die gleichnamigen Felder eintragen. Das Telefon ersetzt <code>$mac</code> durch seine MAC-Adresse. Die optionale Poll-URL findest du direkt auf der Telefonkachel.</p>
+      <label>DND ein <input readonly data-event="dnd-on"></label>
+      <label>DND aus <input readonly data-event="dnd-off"></label>
+      <label>Eingehender Anruf <input readonly data-event="incoming"></label>
+      <label>Verpasster Anruf <input readonly data-event="missed"></label>
+      <label>Anruf verbunden <input readonly data-event="connected"></label>
+      <label>Anruf beendet <input readonly data-event="disconnected"></label>
+      <label for="actions-xml">XML für die Provisionierung</label>
+      <textarea id="actions-xml" readonly rows="7" wrap="off"></textarea>
+    </details>
     <p id="hint" aria-live="polite">Kachel anklicken, dann den Zielplatz wählen. Alternativ am Griff ziehen. Platzänderungen werden automatisch gespeichert.</p>
     <nav>
       <button id="add">+ Freier Platz</button>
+      <button id="heading">+ Zwischenüberschrift</button>
       <button id="import">Importieren</button>
       <input hidden type="file" id="file" accept=".json,application/json">
       <button id="export">Exportieren</button>
@@ -43,7 +56,15 @@
         <button aria-label="Eine Position zurück">←</button>
         <button aria-label="Eine Position vor">→</button>
       </header>
+      <div class="ip"></div>
       <input maxlength="120" required>
+      <label><input type="checkbox" name="allow_dnd"> DND-Umschalten erlauben</label>
+      <label><input type="checkbox" name="use_poll"> Snom-Poll-URL verwenden</label>
+      <div class="poll" hidden>
+        <input readonly aria-label="Poll-URL zum Kopieren">
+        <div>Modus „Relativ“ · alle 60 Sekunden</div>
+        <div class="poll-state"></div>
+      </div>
       <button class="toggle"></button>
     </article>
   </template>

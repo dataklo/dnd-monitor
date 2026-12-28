@@ -4,8 +4,11 @@ Ein einfaches Dashboard, das den Telefonstatus deiner Snom-Telefone als große K
 Perfekt für Empfang, Backoffice oder ein Wand-Tablet.
 
 - 🟩 **Grün** = frei
-- 🟨 **Gelb** = im Gespräch
+- 🟨 **Gelb blinkend** = eingehender Anruf
+- 🟨 **Gelb durchgehend** = im Gespräch
 - 🟥 **Rot** = DND aktiv
+- ⬛ **Schwarz mit Rand** = nicht erreichbar
+- **Grau** = Status unbekannt
 
 ![Beispielansicht DND Monitor](docs/dashboard-example.svg)
 
@@ -156,8 +159,10 @@ Lücke bleibt der alte Platz frei. Entfernen eines freien Platzes rückt den Res
 **Ausblenden** lässt den Platz frei. **Einblenden** nutzt die erste Lücke oder
 hängt das Telefon an. Alternativ ein ausgeblendetes Telefon direkt auf einen
 freien Platz ziehen. Neue Telefone bleiben bis dahin ausgeblendet.
-Der Statuspunkt zeigt alle drei Sekunden Frei (grün), Im Gespräch (gelb),
-DND (rot) oder Unbekannt (grau). Je nach Bildschirmbreite erscheinen 4, 2 oder 1 Kachel pro Zeile.
+Die IP-Adresse stammt aus der letzten Statusmeldung. Mit **+ Zwischenüberschrift** ergänzt du z. B. Büro oder Homeoffice. Bearbeite den Titel, verschiebe ihn mit den Pfeilen und wähle **Speichern**. Jede Überschrift beginnt eine neue Zeile auf beiden Dashboards.
+
+Der Statuspunkt zeigt alle drei Sekunden Frei (grün), Klingelt oder Im Gespräch (gelb),
+DND (rot), Offline (schwarz) oder Unbekannt (grau). Je nach Bildschirmbreite erscheinen 4, 2 oder 1 Kachel pro Zeile.
 Verschieben, Platzänderungen sowie Ein- und Ausblenden speichern automatisch
 auch offene Namensänderungen. Beide Dashboards fragen alle 1,5 Sekunden neu ab.
 Für reine Namensänderungen und Importvorschauen **Speichern** wählen.
@@ -220,20 +225,55 @@ systemctl restart dnd-monitor
 
 ## Snom Action-URLs
 
-Diese URLs in der Snom-Konfiguration hinterlegen:
+Unter **Kacheln verwalten → Snom-Aktions-URLs zum Kopieren** findest du die Adressen mit dem aktuellen Hostnamen. Verwende einen Namen, den die Telefone im LAN oder VPN auflösen und erreichen können. Trage am Snom unter **Aktions-URL** die Adressen in die gleichnamigen Felder ein. Lass `$mac` stehen.
+
+| Feld am Telefon | URL |
+| --- | --- |
+| Eingehender Anruf | `http://<SERVER-IP>:5000/status/incoming?mac=$mac` |
+| Verpasster Anruf | `http://<SERVER-IP>:5000/status/missed?mac=$mac` |
+| Anruf verbunden | `http://<SERVER-IP>:5000/status/connected?mac=$mac` |
+| Anruf beendet | `http://<SERVER-IP>:5000/status/disconnected?mac=$mac` |
+
+Bei einem eingehenden Anruf blinkt die gelbe Kachel und zeigt „Klingelt“. Bei reduzierter Bewegung auf dem Tablet bleibt der Text ohne Animation sichtbar. Sobald das Gespräch verbunden ist, leuchtet die Kachel durchgehend gelb. Auch bei verpassten oder beendeten Anrufen endet das Blinken.
+
+### XML für die Provisionierung
+
+Kopiere den Block unter **Kacheln verwalten → Snom-Aktions-URLs zum Kopieren → XML für die Provisionierung**. Ein Klick in das Textfeld markiert den ganzen Block. Ersetze die bisherigen vier Einträge innerhalb von `<phone-settings>` durch die sechs Zeilen. Im folgenden Beispiel steht `dnd-monitor.example` für den internen Hostnamen des Monitors.
 
 ```xml
-<action_dnd_on_url perm="R">http://<SERVER-IP>:5000/status/dnd-on?mac=$mac</action_dnd_on_url>
-<action_dnd_off_url perm="R">http://<SERVER-IP>:5000/status/dnd-off?mac=$mac</action_dnd_off_url>
-<action_connected_url perm="R">http://<SERVER-IP>:5000/status/connected?mac=$mac</action_connected_url>
-<action_disconnected_url perm="R">http://<SERVER-IP>:5000/status/disconnected?mac=$mac</action_disconnected_url>
+<!-- Aktions-URL -->
+<action_dnd_on_url perm="R">http://dnd-monitor.example:5000/status/dnd-on?mac=$mac</action_dnd_on_url>
+<action_dnd_off_url perm="R">http://dnd-monitor.example:5000/status/dnd-off?mac=$mac</action_dnd_off_url>
+<action_incoming_url perm="R">http://dnd-monitor.example:5000/status/incoming?mac=$mac</action_incoming_url>
+<action_missed_url perm="R">http://dnd-monitor.example:5000/status/missed?mac=$mac</action_missed_url>
+<action_connected_url perm="R">http://dnd-monitor.example:5000/status/connected?mac=$mac</action_connected_url>
+<action_disconnected_url perm="R">http://dnd-monitor.example:5000/status/disconnected?mac=$mac</action_disconnected_url>
 ```
 
+Die optionale Poll-URL wird separat pro Telefon eingerichtet. Damit bleibt die gemeinsame XML-Vorlage auch für Geräte mit Portprüfung nutzbar.
+
 Bei jedem Event wird die Quell-IP geprüft und nur bei Änderung gespeichert.
+
+### Erreichbarkeit im LAN und VPN
+
+**Standardprüfung** — Der Server prüft direkt gemeldete private IPv4-Adressen (RFC 1918) über TCP-Port 80 mit zwei Sekunden Timeout und 20 Sekunden Pause zwischen Prüfrunden. Nach zwei Fehlschlägen wird die Kachel schwarz und das Umschalten gesperrt. Eine erfolgreiche Verbindung oder direkte Statusmeldung hebt die Sperre auf. Der bisherige Gesprächs- und DND-Status bleibt gespeichert.
+
+Ein gesperrter Webport oder eine fehlende VPN-Route kann eingeschaltete Telefone als nicht erreichbar erscheinen lassen. Für weitergeleitete Meldungen mit abweichender Quell-IP, öffentliche IPs und IPv6 erfolgt keine aktive Portprüfung.
+
+**Optionale Poll-URL pro Telefon** — Wenn das Telefon den Monitor erreicht, der Server das Telefon aber nicht direkt abfragen kann, lässt sich die Portprüfung durch regelmäßige Meldungen ersetzen.
+
+1. In der Verwaltung beim Telefon **Snom-Poll-URL verwenden** anhaken und speichern.
+2. Die eingeblendete URL für dieses Gerät kopieren. Sie enthält die feste MAC-Adresse und endet auf `/status/heartbeat?mac=<MAC>`.
+3. Am Snom unter **Aktions-URL-Poll-Einstellungen** die **Poll-URL** einfügen, den Modus **Relativ** und ein Intervall von **60 Sekunden** wählen. Änderungen übernehmen.
+4. In der Verwaltung prüfen, ob sich „Letzte Poll-Meldung“ regelmäßig aktualisiert. Die Überwachung beginnt mit der ersten Poll-Meldung. Nach drei Minuten ohne Poll- oder Aktionsmeldung wird die Kachel schwarz. Die nächste Meldung hebt den Ausfall auf. Eine Poll-Meldung verändert weder Gespräch noch DND.
+
+Die Poll-URL ist nur für aktivierte Geräte gültig. Zum Wechsel zurück auf die Portprüfung den Haken entfernen und das Polling am Telefon deaktivieren. DND per Klick erfordert weiterhin eine Verbindung vom Monitor zum Telefon.
 
 ---
 
 ## DND per Klick auf Kachel
+
+Setze in der Verwaltung pro Telefon den Haken **DND-Umschalten erlauben** und wähle **Speichern**. Ohne Freigabe (auch bei alten Konfigurationen) ist der Schaltbefehl gesperrt. Statusmeldungen funktionieren weiterhin.
 
 Ein Klick auf den **Namen** einer Kachel kann DND direkt am Telefon schalten.
 
@@ -321,6 +361,10 @@ Dabei werden Service und Projektverzeichnis entfernt.
 ---
 
 ## Tipps für Dauerbetrieb (Tablet/Monitor)
+
+Die Legende bleibt unten stehen. Ist ein Telefon länger als zehn Minuten schwarz, zeigt die Kachel den letzten bestätigten Kontakt mit Datum und Uhrzeit in der Zeitzone des Tablets. Für die Portprüfung zählt auch eine erfolgreiche Verbindung ohne Anruf.
+
+Kann das Tablet die Daten nicht abrufen, erscheint nach einem Fehler oder spätestens beim Anfrage-Timeout nach sechs Sekunden eine Warnung. Vorhandene Kacheln zeigen den letzten Stand, DND-Klicks sind gesperrt. Das Dashboard versucht es alle 1,5 Sekunden erneut und blendet die Warnung beim nächsten Erfolg aus. Die Telefonzustände auf dem Server bleiben davon unberührt.
 
 - Browser im Vollbild
 - Bildschirm-Sperre deaktivieren

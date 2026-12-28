@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import socket
+from concurrent.futures import ThreadPoolExecutor
+from ipaddress import IPv4Address, IPv4Network
 import subprocess
 import time
 import hashlib
@@ -7,7 +10,7 @@ import re
 import tempfile
 import json
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from hmac import compare_digest
 from pathlib import Path
 from threading import Lock
@@ -44,20 +47,28 @@ state_lock = Lock()
 EVENT_MAP = {
     "dnd-on": {"dnd": True},
     "dnd-off": {"dnd": False},
-    "connected": {"connected": True},
-    "disconnected": {"connected": False},
+    "incoming": {"ringing": True},
+    "missed": {"ringing": False},
+    "connected": {"connected": True, "ringing": False},
+    "disconnected": {"connected": False, "ringing": False},
 }
 
 WEBHOOK_USER = "root"
 WEBHOOK_PASSWORD = "lbs2021"
 WEBHOOK_KEY = "DND"
 DND_COOLDOWN_SECONDS = 5
+POLL_TIMEOUT = timedelta(minutes=3)
+SHOW_LAST_SEEN_AFTER = timedelta(minutes=10)
 READONLY_USERNAME = os.getenv("READONLY_USERNAME", "")
 READONLY_PASSWORD = os.getenv("READONLY_PASSWORD", "")
 
 
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
 def utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return utc_now().isoformat()
 
 
 def ensure_dirs() -> None:
@@ -78,10 +89,11 @@ def load_statuses() -> dict[str, dict]:
 
 
 def save_statuses(statuses: dict[str, dict]) -> None:
-    STATUS_FILE.write_text(
-        json.dumps(statuses, indent=2, ensure_ascii=False, sort_keys=True),
-        encoding="utf-8",
-    )
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=STATUS_FILE.parent, delete=False
+    ) as tmp:
+        json.dump(statuses, tmp, indent=2, ensure_ascii=False, sort_keys=True)
+    os.replace(tmp.name, STATUS_FILE)
 
 
 def load_user_config():
@@ -115,6 +127,8 @@ def load_user_config():
 
         parsed_users[mac] = {
             "name": name,
+            "allow_dnd": isinstance(value, dict) and value.get("allow_dnd") is True,
+            "use_poll": isinstance(value, dict) and value.get("use_poll") is True,
             "id": order if isinstance(order, int) else None,
         }
 
@@ -134,6 +148,13 @@ def layout(payload, users):
     seen = set()
     for mac in slots:
         if mac is None:
+            continue
+        if isinstance(mac, dict) and set(mac) == {"heading"}:
+            title = mac["heading"]
+            if not isinstance(title, str) or not title.strip() or len(title) > 60:
+                raise ValueError("Überschrift muss 1 bis 60 Zeichen enthalten.")
+            title.encode("utf-8")
+            mac["heading"] = title.strip()
             continue
         if not isinstance(mac, str) or mac not in users or mac in seen:
             raise ValueError("Doppeltes oder unbekanntes Telefon im Raster.")
@@ -183,7 +204,7 @@ def validate_users(payload):
             raise ValueError(f"Ungültige oder doppelte MAC-Adresse: {key}")
         if isinstance(entry, str):
             entry = {"name": entry}
-        if not isinstance(entry, dict) or set(entry) - {"name", "id"}:
+        if not isinstance(entry, dict) or set(entry) - {"name", "id", "allow_dnd", "use_poll"}:
             raise ValueError(f"Ungültiger Eintrag für {mac}")
         name, order = entry.get("name"), entry.get("id")
         if not isinstance(name, str) or not name.strip() or len(name) > 120:
@@ -191,7 +212,13 @@ def validate_users(payload):
         name.encode("utf-8")
         if order is not None and type(order) is not int:
             raise ValueError(f"Ungültige ID für {mac}")
-        users[mac] = {"name": name.strip(), "id": order}
+        allow_dnd = entry.get("allow_dnd", False)
+        if not isinstance(allow_dnd, bool):
+            raise ValueError(f"Ungültige DND-Freigabe für {mac}")
+        use_poll = entry.get("use_poll", False)
+        if not isinstance(use_poll, bool):
+            raise ValueError(f"Ungültige Poll-Einstellung für {mac}")
+        users[mac] = {"name": name.strip(), "id": order, "allow_dnd": allow_dnd, "use_poll": use_poll}
     return users
 
 
@@ -232,6 +259,7 @@ def upsert_phone(statuses: dict[str, dict], mac: str) -> dict:
             "mac": mac,
             "dnd": False,
             "connected": False,
+            "ringing": False,
             "last_event": "created",
             "updated_at": utc_now_iso(),
         }
@@ -293,9 +321,105 @@ def is_in_cooldown(phone: dict, now: datetime) -> tuple[bool, int]:
     return True, max(remaining, 1)
 
 
-def tile_status(phone: dict) -> str:
+LAN_NETWORKS = tuple(IPv4Network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+# Keep healthy probes in memory. Persist the last success when an outage starts.
+last_probe = {}
+missed_probe = set()
+
+
+def probe_target(phone):
+    if phone.get("forwarded"):
+        return None
+    try:
+        address = IPv4Address(str(phone.get("ip")))
+    except ValueError:
+        return None
+    return str(address) if any(address in net for net in LAN_NETWORKS) else None
+
+
+def reachable(ip):
+    try:
+        with socket.create_connection((ip, 80), timeout=2):
+            return True
+    except OSError:
+        return False
+
+
+def clear_probe_state(mac, phone):
+    missed_probe.discard(mac)
+    last_probe.pop(mac, None)
+    phone.pop("offline_since", None)
+
+
+def check_phones(pool):
+    with state_lock:
+        config, before = current_config()
+        targets = {mac: probe_target(phone) for mac, phone in before.items()
+                   if not config["users"][mac].get("use_poll")}
+    ips = {ip for ip in targets.values() if ip}
+    if not ips:
+        return
+
+    # A phone can send a newer event or change IP while the probes run.
+    def probe(ip):
+        return ip, reachable(ip), utc_now_iso()
+
+    results = {ip: (ok, stamp) for ip, ok, stamp in pool.map(probe, ips)}
+    with state_lock:
+        config, statuses = current_config()
+        changed = False
+        for mac, ip in targets.items():
+            if not ip or mac not in statuses or config["users"][mac].get("use_poll"):
+                continue
+            phone = statuses[mac]
+            if probe_target(phone) != ip or phone.get("updated_at") != before[mac].get("updated_at"):
+                continue
+            online, stamp = results[ip]
+            if online:
+                missed_probe.discard(mac)
+                last_probe[mac] = stamp
+                if phone.pop("offline_since", None):
+                    phone["last_reachable_at"] = stamp
+                    changed = True
+            elif mac not in missed_probe:
+                missed_probe.add(mac)
+            elif not phone.get("offline_since"):
+                phone["offline_since"] = stamp
+                phone["last_reachable_at"] = last_probe.get(mac, phone.get("last_reachable_at") or phone.get("updated_at"))
+                changed = True
+        if changed:
+            save_statuses(statuses)
+
+
+def monitor_phones():
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        while True:
+            try:
+                check_phones(pool)
+            except Exception:
+                app.logger.exception("Erreichbarkeitsprüfung fehlgeschlagen")
+            time.sleep(20)
+
+
+def offline_since(phone, user, now):
+    if user.get("use_poll"):
+        # Start monitoring only once this phone has actually used its Poll-URL.
+        if phone.get("last_poll_at"):
+            deadline = datetime.fromisoformat(phone["last_reachable_at"]) + POLL_TIMEOUT
+            if now >= deadline:
+                return deadline
+    elif phone.get("offline_since"):
+        return datetime.fromisoformat(phone["offline_since"])
+    return None
+
+
+def tile_status(phone, offline_at):
+    if offline_at is not None:
+        return "offline"
     if not phone or not phone.get("updated_at"):
         return "unknown"
+    if phone.get("ringing"):
+        return "ringing"
     if phone.get("connected"):
         return "busy"
     if phone.get("dnd"):
@@ -306,38 +430,49 @@ def tile_status(phone: dict) -> str:
 def build_phone_payload():
     with state_lock:
         config, statuses = current_config()
+    now = utc_now()
     user_config = config["users"]
     phones = []
+    headings = []
     for position, mac in enumerate(config["slots"]):
         if mac is None:
             continue
+        if isinstance(mac, dict):
+            headings.append({"position": position, "heading": mac["heading"]})
+            continue
         phone = statuses.get(mac, {})
+        offline_at = offline_since(phone, user_config[mac], now)
+        show_last_seen = offline_at is not None and now - offline_at > SHOW_LAST_SEEN_AFTER
         phones.append(
             {
                 "mac": mac,
                 "dnd": bool(phone.get("dnd", False)),
                 "connected": bool(phone.get("connected", False)),
+                "ringing": bool(phone.get("ringing", False)),
                 "last_event": phone.get("last_event", "config-only"),
                 "updated_at": phone.get("updated_at"),
                 **phone,
+                "allow_dnd": user_config[mac].get("allow_dnd", False),
                 "position": position,
                 "display_name": get_display_name(mac, user_config),
-                "status": tile_status(phone),
+                "status": tile_status(phone, offline_at),
+                "last_reachable_at": phone.get("last_reachable_at") if show_last_seen else None,
             }
         )
 
-    return phones, len(config["slots"])
+    return phones, len(config["slots"]), headings
 
 
 def phones_response():
-    phones, size = build_phone_payload()
-    response = jsonify(phones=phones, size=size, updated_at=utc_now_iso())
+    phones, size, headings = build_phone_payload()
+    response = jsonify(phones=phones, headings=headings, size=size, updated_at=utc_now_iso())
     response.cache_control.no_store = True
     return response
 
 
 def update_status(event: str):
-    change = EVENT_MAP.get(event)
+    heartbeat = event == "heartbeat"
+    change = {} if heartbeat else EVENT_MAP.get(event)
     if change is None:
         return jsonify({"ok": False, "error": "unknown event"}), 404
 
@@ -351,19 +486,32 @@ def update_status(event: str):
 
     with state_lock:
         user_config, slots = load_user_config()
+        if heartbeat and not user_config.get(mac, {}).get("use_poll"):
+            return jsonify(ok=False, error="Poll-URL nicht aktiviert."), 403
         ensure_user(mac, user_config, slots)
         statuses = load_statuses()
         phone = upsert_phone(statuses, mac)
-        phone.update(change)
-        phone["last_event"] = event
+        clear_probe_state(mac, phone)
+        stamp = utc_now_iso()
+        phone["last_reachable_at"] = stamp
+        if heartbeat:
+            phone["last_poll_at"] = stamp
+        else:
+            phone.update(change)
+            phone["last_event"] = event
+            phone["updated_at"] = stamp
 
         incoming_ip = request_ip()
+        phone["forwarded"] = incoming_ip != request.remote_addr
         if incoming_ip and incoming_ip != str(phone.get("ip") or ""):
             phone["ip"] = incoming_ip
 
-        phone["updated_at"] = utc_now_iso()
         save_statuses(statuses)
 
+    if heartbeat:
+        response = Response(status=200)
+        response.cache_control.no_store = True
+        return response
     return jsonify({"ok": True, "mac": mac, "event": event, "state": phone})
 
 
@@ -376,6 +524,12 @@ def trigger_phone_dnd(mac: str):
 
         if not phone:
             return jsonify({"ok": False, "error": "unknown mac"}), 404
+
+        users, _ = load_user_config()
+        if offline_since(phone, users.get(normalized_mac, {}), utc_now()) is not None:
+            return jsonify(ok=False, error="Telefon nicht erreichbar."), 503
+        if not users.get(normalized_mac, {}).get("allow_dnd"):
+            return jsonify(ok=False, error="DND für dieses Telefon nicht freigegeben."), 403
 
         ip = str(phone.get("ip") or "").strip()
         if not ip:
@@ -567,7 +721,19 @@ def create_admin_app() -> Flask:
     def admin_status():
         with state_lock:
             config, statuses = current_config()
-        return jsonify({mac: tile_status(statuses.get(mac, {})) for mac in config["users"]})
+        now = utc_now()
+        details = request.args.get("details") == "1"
+        result = {}
+        for mac, user in config["users"].items():
+            phone = statuses.get(mac, {})
+            state = tile_status(phone, offline_since(phone, user, now))
+            if details:
+                result[mac] = {"state": state, "ip": phone.get("ip")}
+                if user.get("use_poll"):
+                    result[mac]["last_poll_at"] = phone.get("last_poll_at")
+            else:
+                result[mac] = state
+        return jsonify(result)
 
     updates = UpdateCheck()
 
@@ -624,12 +790,21 @@ def create_admin_app() -> Flask:
                 return jsonify(users=users, slots=slots)  # Importvorschau
 
         with state_lock:
-            current, _ = current_config()
+            current, statuses = current_config()
             revision = hashlib.sha256(json.dumps(current, sort_keys=True).encode()).hexdigest()
             if request.method == "PUT":
                 if not request.if_match.contains(revision):
                     return jsonify(error="Konfiguration geändert. Bitte Seite neu laden."), 409
                 save_user_config(users, slots)
+                changed = False
+                for mac, phone in statuses.items():
+                    was_poll = current["users"][mac].get("use_poll", False)
+                    if was_poll != users.get(mac, {}).get("use_poll", False):
+                        clear_probe_state(mac, phone)
+                        phone.pop("last_poll_at", None)
+                        changed = True
+                if changed:
+                    save_statuses(statuses)
                 return jsonify(ok=True)
             response = jsonify(current)
             response.set_etag(revision)
@@ -650,6 +825,7 @@ if __name__ == "__main__":
     dashboard = make_server("0.0.0.0", 5000, app, threaded=True)
     readonly = make_server("0.0.0.0", 5001, readonly_app, threaded=True)
     admin = make_server("0.0.0.0", 80, admin_app, threaded=True)
+    Thread(target=monitor_phones, daemon=True).start()
     for server in (readonly, admin):
         Thread(target=server.serve_forever, daemon=True).start()
     dashboard.serve_forever()

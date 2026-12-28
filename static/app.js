@@ -1,8 +1,13 @@
 const grid = document.getElementById("grid");
+const warning = document.getElementById("connection-warning");
+let lastRefresh = null;
 let latestPhones = [];
 const CLICK_COOLDOWN_MS = 5000;
 const cooldownUntil = new Map();
 const READ_ONLY_MODE = window.DND_MONITOR_READONLY === true;
+const timestamp = new Intl.DateTimeFormat("de-DE", {
+  day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit"
+});
 
 function getColumnCount() {
   if (window.matchMedia("(max-width: 500px)").matches) {
@@ -17,14 +22,23 @@ function getColumnCount() {
 function render(phones = latestPhones) {
   latestPhones = phones;
   if (!phones.length) {
-    grid.style.removeProperty("--rows");
+    grid.style.removeProperty("grid-template-rows");
     grid.innerHTML = "<p>Noch keine Telefone gemeldet.</p>";
     return;
   }
 
   const columns = getColumnCount();
-  const rows = Math.ceil(phones.length / columns);
-  grid.style.setProperty("--rows", String(rows));
+  const rows = [];
+  let count = 0;
+  for (const slot of phones) {
+    if (slot?.heading) {
+      rows.push("auto");
+      count = 0;
+    } else if (count++ % columns === 0) {
+      rows.push("minmax(min-content, 1fr)");
+    }
+  }
+  grid.style.gridTemplateRows = rows.join(" ");
 
   grid.innerHTML = "";
   for (const phone of phones) {
@@ -32,18 +46,35 @@ function render(phones = latestPhones) {
       grid.append(document.createElement("div"));
       continue;
     }
+    if (phone.heading) {
+      const title = document.createElement("h2");
+      title.textContent = phone.heading;
+      grid.append(title);
+      continue;
+    }
     const tile = document.createElement("article");
     tile.className = `tile ${phone.status}`;
 
     tile.innerHTML = '<div class="name"></div>';
     tile.firstChild.textContent = phone.display_name;
+    if (phone.status === "ringing") {
+      const label = document.createElement("small");
+      label.textContent = "Klingelt";
+      tile.append(label);
+    } else if (phone.status === "offline" && phone.last_reachable_at) {
+      const seen = document.createElement("time");
+      seen.dateTime = phone.last_reachable_at;
+      seen.textContent = "Zuletzt erreichbar: " + timestamp.format(new Date(phone.last_reachable_at)) + " Uhr";
+      tile.append(seen);
+    }
 
     const nameNode = tile.querySelector(".name");
-    if (nameNode && !READ_ONLY_MODE) {
+    if (nameNode && phone.allow_dnd && phone.status !== "offline" && !READ_ONLY_MODE) {
       nameNode.style.cursor = "pointer";
       nameNode.title = "Klicken: DND am Telefon auslösen";
 
       const trigger = async () => {
+        if (!warning.hidden) return;
         const confirmed = window.confirm(`DND für ${phone.display_name} wirklich toggeln?`);
         if (!confirmed) {
           return;
@@ -81,21 +112,34 @@ function render(phones = latestPhones) {
 }
 
 async function refresh() {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6000);
   try {
     const response = await fetch("/api/phones", {
-      cache: "no-store", signal: window.AbortSignal?.timeout?.(6000)
+      cache: "no-store", signal: controller.signal
     });
     if (!response.ok) throw new Error("HTTP " + response.status);
     const payload = await response.json();
     const slots = Array(payload.size ?? payload.phones.length).fill(null);
     payload.phones.forEach((phone, i) => slots[phone.position ?? i] = phone);
+    for (const item of payload.headings ?? []) slots[item.position] = item;
     render(slots);
+    lastRefresh = new Date();
+    warning.hidden = true;
   } catch (error) {
-    console.warn("Live-Ansicht konnte nicht aktualisiert werden", error);
+    if (warning.hidden) {
+      const state = lastRefresh
+        ? "Letzter Stand: " + timestamp.format(lastRefresh) + " Uhr."
+        : "Noch keine Daten empfangen.";
+      warning.textContent = "Keine Verbindung zum Monitor. " + state + " Neuer Versuch läuft automatisch.";
+      warning.hidden = false;
+      console.warn("Live-Ansicht konnte nicht aktualisiert werden", error);
+    }
   } finally {
+    clearTimeout(timeout);
     setTimeout(refresh, 1500);
   }
 }
 
-window.addEventListener("resize", () => render());
+window.addEventListener("resize", () => { if (lastRefresh) render(); });
 refresh();

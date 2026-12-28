@@ -2,6 +2,7 @@ import time
 import shutil
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 from runpy import run_path
@@ -24,6 +25,153 @@ class MonitorTest(unittest.TestCase):
     def save(self, payload):
         tag = self.admin.get("/api/config").headers["ETag"]
         return self.admin.put("/api/config", json=payload, headers={"If-Match": tag})
+
+    def test_incoming_call(self):
+        mac = "000000000001"
+        self.assertEqual(self.save({"users": {mac: "A"}}).status_code, 200)
+        for event, expected in [
+            ("incoming", "ringing"), ("connected", "busy"), ("disconnected", "free"),
+            ("incoming", "ringing"), ("disconnected", "free"),
+            ("dnd-on", "dnd"), ("incoming", "ringing"), ("missed", "dnd"),
+        ]:
+            with self.subTest(event=event, expected=expected):
+                self.assertEqual(self.dashboard.get(f"/status/{event}?mac={mac}").status_code, 200)
+                for client in (self.dashboard, self.readonly):
+                    self.assertEqual(client.get("/api/phones").json["phones"][0]["status"], expected)
+                self.assertEqual(self.admin.get("/api/status").json[mac], expected)
+
+    def test_poll_timeout_and_recovery(self):
+        mac = "000000000001"
+        heartbeat = f"/status/heartbeat?mac={mac}"
+        self.assertEqual(self.dashboard.get(heartbeat).status_code, 403)
+        self.assertEqual(self.admin.get("/api/config").json["users"], {})
+        user = {"name": "A", "use_poll": True, "allow_dnd": True}
+        self.assertEqual(self.save({"users": {mac: user}}).status_code, 200)
+        start = datetime(2026, 1, 1, 23, 58, tzinfo=timezone.utc)
+
+        def phone():
+            return self.dashboard.get("/api/phones").json["phones"][0]
+
+        with patch.dict(self.g, utc_now=lambda: now):
+            now = start
+            self.dashboard.get(f"/status/incoming?mac={mac}")
+            now += timedelta(minutes=5)
+            self.assertEqual(phone()["status"], "ringing")
+            source = {"REMOTE_ADDR": "10.0.0.3"}
+            response = self.dashboard.get(heartbeat, environ_base=source)
+            self.assertTrue(response.cache_control.no_store)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(phone()["last_event"], "incoming")
+            self.assertEqual(phone()["updated_at"], start.isoformat())
+            with self.g["ThreadPoolExecutor"](1) as pool, patch("socket.create_connection") as connect:
+                self.g["check_phones"](pool)
+                connect.assert_not_called()
+            last_seen = now
+            now += timedelta(seconds=179)
+            self.assertEqual(phone()["status"], "ringing")
+            now += timedelta(seconds=1)
+            self.assertEqual(phone()["status"], "offline")
+            self.assertEqual(self.dashboard.post(f"/api/phones/{mac}/dnd").status_code, 503)
+            now += timedelta(minutes=10)
+            self.assertIsNone(phone()["last_reachable_at"])
+            now += timedelta(seconds=1)
+            self.assertEqual(phone()["last_reachable_at"], last_seen.isoformat())
+            self.dashboard.get(heartbeat, environ_base=source)
+            self.assertIsNone(phone()["last_reachable_at"])
+            self.assertEqual(phone()["status"], "ringing")
+            self.dashboard.get(f"/status/connected?mac={mac}")
+            self.assertEqual(phone()["status"], "busy")
+            user["use_poll"] = False
+            self.assertEqual(self.save({"users": {mac: user}}).status_code, 200)
+            self.assertEqual(self.dashboard.get(heartbeat).status_code, 403)
+            now += timedelta(hours=1)
+            self.assertEqual(phone()["status"], "busy")
+            user["use_poll"] = "false"
+            self.assertEqual(self.save({"users": {mac: user}}).status_code, 400)
+
+    def test_last_successful_probe(self):
+        mac = "000000000001"
+        self.assertEqual(self.save({"users": {mac: "A"}}).status_code, 200)
+        now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        with self.g["ThreadPoolExecutor"](1) as pool, patch.dict(self.g, utc_now=lambda: now), \
+                patch("socket.create_connection") as connect:
+            source = {"REMOTE_ADDR": "192.168.10.2"}
+            event = "/status/dnd-on?mac=" + mac
+            self.dashboard.get(event, environ_base=source)
+            now += timedelta(hours=1)
+            last_seen = now
+            self.g["check_phones"](pool)
+            connect.side_effect = TimeoutError
+            for _ in range(2):
+                now += timedelta(seconds=20)
+                self.g["check_phones"](pool)
+            now += timedelta(minutes=10)
+            self.assertIsNone(self.dashboard.get("/api/phones").json["phones"][0]["last_reachable_at"])
+            now += timedelta(seconds=1)
+            self.g["check_phones"](pool)
+            for client in (self.dashboard, self.readonly):
+                phone = client.get("/api/phones").json["phones"][0]
+                self.assertEqual(phone["last_reachable_at"], last_seen.isoformat())
+            self.dashboard.get(event, environ_base=source)
+            phone = self.dashboard.get("/api/phones").json["phones"][0]
+            self.assertEqual(phone["status"], "dnd")
+            self.assertIsNone(phone["last_reachable_at"])
+
+    def test_permissions_and_headings(self):
+        mac = "000000000001"
+        path = f"/api/phones/{mac}/dnd"
+        self.dashboard.get("/status/disconnected?mac=" + mac,
+                           environ_base={"REMOTE_ADDR": "192.168.1.5"})
+        details = self.admin.get("/api/status?details=1").json[mac]
+        self.assertEqual(details, {"ip": "192.168.1.5", "state": "free"})
+        config = self.admin.get("/api/config").json
+        config["slots"] = [{"heading": "Büro"}, mac, {"heading": "Homeoffice"}, None]
+        with patch.dict(self.g, trigger_dnd_webhook=lambda ip: (True, "ok", 200)):
+            self.assertEqual(self.dashboard.post(path).status_code, 403)
+            config["users"][mac]["allow_dnd"] = True
+            self.assertEqual(self.save(config).status_code, 200)
+            for client in (self.dashboard, self.readonly):
+                data = client.get("/api/phones").json
+                self.assertEqual(data["headings"], [{"position": 0, "heading": "Büro"},
+                                                   {"position": 2, "heading": "Homeoffice"}])
+                self.assertTrue(data["phones"][0]["allow_dnd"])
+                self.assertEqual(data["phones"][0]["position"], 1)
+            self.assertEqual(self.readonly.post(path).status_code, 403)
+            self.assertEqual(self.dashboard.post(path).status_code, 200)
+            config["users"][mac]["allow_dnd"] = False
+            self.assertEqual(self.save(config).status_code, 200)
+            self.assertEqual(self.dashboard.post(path).status_code, 403)
+        config["users"][mac]["allow_dnd"] = "false"
+        self.assertEqual(self.save(config).status_code, 400)
+        config["users"][mac]["allow_dnd"] = False
+        config["slots"] = [{"heading": " "}]
+        self.assertEqual(self.save(config).status_code, 400)
+
+    def test_offline_and_recovery(self):
+        mac = "000000000001"
+        event = "/status/dnd-on?mac=" + mac
+        source = {"REMOTE_ADDR": "192.168.1.5"}
+        self.dashboard.get(event, environ_base=source)
+        config = {"users": {mac: {"name": "A", "allow_dnd": True}}}
+        self.assertEqual(self.save(config).status_code, 200)
+        def status():
+            return self.dashboard.get("/api/phones").json["phones"][0]["status"]
+
+        with self.g["ThreadPoolExecutor"](1) as pool, patch("socket.create_connection") as connect:
+            connect.side_effect = TimeoutError
+            self.g["check_phones"](pool)
+            self.assertEqual(status(), "dnd")
+            self.g["check_phones"](pool)
+            self.assertEqual(status(), "offline")
+            self.assertEqual(self.dashboard.post(f"/api/phones/{mac}/dnd").status_code, 503)
+            connect.side_effect = None
+            self.g["check_phones"](pool)
+            self.assertEqual(status(), "dnd")
+            connect.assert_called_with(("192.168.1.5", 80), timeout=2)
+            self.dashboard.get(event, headers={"X-Forwarded-For": "10.1.2.3"})
+            connect.reset_mock()
+            self.g["check_phones"](pool)
+            connect.assert_not_called()
 
     def test_layout(self):
         mac = "000000000001"

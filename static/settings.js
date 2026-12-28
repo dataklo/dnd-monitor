@@ -6,6 +6,7 @@ const upload = document.querySelector("#import");
 const download = document.querySelector("#export");
 const hiddenGrid = document.querySelector("#hidden");
 const add = document.querySelector("#add");
+const addHeading = document.querySelector("#heading");
 let users = {};
 let slots = [];
 let revision;
@@ -19,6 +20,17 @@ const defaultHint = hint.textContent;
 const dashboard = new URL("/", location.href);
 dashboard.port = "5000";
 document.querySelector("#dashboard").href = dashboard.href;
+const actionsXML = document.querySelector("#actions-xml");
+const actionLines = ["<!-- Aktions-URL -->"];
+document.querySelectorAll("#actions input").forEach(input => {
+  const event = input.dataset.event;
+  input.value = new URL("/status/" + event + "?mac=$mac", dashboard).href;
+  input.onclick = () => input.select();
+  const tag = "action_" + event.replace(/-/g, "_") + "_url";
+  actionLines.push(`<${tag} perm="R">${input.value}</${tag}>`);
+});
+actionsXML.value = actionLines.join("\n");
+actionsXML.onclick = () => actionsXML.select();
 
 function select(mac) {
   selected = mac;
@@ -64,9 +76,14 @@ function move(mac, to) {
 }
 
 function updateDots() {
-  const labels = {free:"Frei", busy:"Im Gespräch", dnd:"DND", unknown:"Unbekannt"};
+  const labels = {free:"Frei", ringing:"Klingelt", busy:"Im Gespräch", dnd:"DND", offline:"Offline", unknown:"Unbekannt"};
   document.querySelectorAll("article[data-mac]").forEach(card => {
-    const state = statuses[card.dataset.mac] || "unknown";
+    const info = statuses[card.dataset.mac];
+    card.querySelector(".ip").textContent = "IP: " + (info?.ip || "unbekannt");
+    card.querySelector(".poll-state").textContent = info?.last_poll_at
+      ? "Letzte Poll-Meldung: " + new Date(info.last_poll_at).toLocaleString("de-DE")
+      : "Warte auf erste Poll-Meldung";
+    const state = info?.state || "unknown";
     const dot = card.querySelector("strong");
     dot.className = state;
     dot.textContent = labels[state];
@@ -79,7 +96,7 @@ function cardFor(mac, i) {
   const hidden = i < 0;
   position.textContent = hidden ? "Auswählen" : "Platz " + (i + 1);
   card.onclick = event => {
-    if (event.target.closest("input, button:not(.position)")) return;
+    if (event.target.closest("input, label, .poll, button:not(.position)")) return;
     if (selected && selected === mac) select(null);
     else if (selected && !hidden) move(selected, i);
     else if (mac) select(mac);
@@ -105,6 +122,21 @@ function cardFor(mac, i) {
     return card;
   }
   card.dataset.mac = mac;
+  const poll = card.querySelector(".poll");
+  const url = new URL("/status/heartbeat", dashboard);
+  url.searchParams.set("mac", mac);
+  const address = poll.querySelector("input");
+  address.value = url.href;
+  address.onclick = () => address.select();
+  poll.hidden = !users[mac].use_poll;
+  for (const checkbox of card.querySelectorAll('[type="checkbox"]')) {
+    checkbox.checked = users[mac][checkbox.name] === true;
+    checkbox.onchange = () => {
+      users[mac][checkbox.name] = checkbox.checked;
+      poll.hidden = !users[mac].use_poll;
+      changed();
+    };
+  }
   card.querySelector("small").textContent = mac;
   const input = card.querySelector("input");
   input.value = users[mac].name;
@@ -135,13 +167,40 @@ function cardFor(mac, i) {
   return card;
 }
 
+function headingFor(slot, i) {
+  const row = document.createElement("div");
+  row.className = "heading";
+  row.innerHTML = `<input maxlength="60" aria-label="Zwischenüberschrift">
+    <button class="position" aria-label="Überschrift nach oben">↑</button>
+    <button aria-label="Überschrift nach unten">↓</button>
+    <button>Entfernen</button>`;
+  const input = row.querySelector("input");
+  input.value = slot.heading;
+  input.oninput = () => { slot.heading = input.value; changed(); };
+  const [up, down, remove] = row.querySelectorAll("button");
+  up.disabled = i === 0;
+  down.disabled = i === slots.length - 1;
+  up.onclick = () => move(slot, i - 1);
+  down.onclick = () => move(slot, i + 1);
+  remove.onclick = () => { slots.splice(i, 1); redraw(); };
+  return row;
+}
+
 function render() {
   select(null);
-  grid.replaceChildren(...slots.map(cardFor));
+  grid.replaceChildren(...slots.map((slot, i) =>
+    slot?.heading !== undefined ? headingFor(slot, i) : cardFor(slot, i)));
   const visible = new Set(slots);
   hiddenGrid.replaceChildren(...Object.keys(users).filter(mac => !visible.has(mac)).map(mac => cardFor(mac, -1)));
   updateDots();
 }
+
+addHeading.onclick = () => {
+  slots.push({heading: slots.some(slot => slot?.heading === "Büro") ? "Homeoffice" : "Büro"});
+  render();
+  changed();
+  grid.lastElementChild.querySelector("input").select();
+};
 
 add.onclick = () => { slots.push(null); redraw(); };
 
@@ -166,14 +225,14 @@ async function requestConfig(method = "GET", body) {
 }
 
 async function perform(action) {
-  upload.disabled = download.disabled = save.disabled = add.disabled = hiddenGrid.inert = grid.inert = true;
+  upload.disabled = download.disabled = save.disabled = addHeading.disabled = add.disabled = hiddenGrid.inert = grid.inert = true;
   try {
     await action();
   } catch (error) {
     message.textContent = error.message;
   } finally {
     hiddenGrid.inert = grid.inert = false;
-    add.disabled = upload.disabled = !revision;
+    addHeading.disabled = add.disabled = upload.disabled = !revision;
     download.disabled = !revision;
     save.disabled = !dirty;
   }
@@ -225,11 +284,11 @@ perform(async () => {
 
 async function pollStatus() {
   try {
-    const response = await fetch("/api/status", {cache:"no-store"});
+    const response = await fetch("/api/status?details=1", {cache:"no-store"});
     if (!response.ok) throw new Error();
     statuses = await response.json();
     if (revision && !grid.inert && !dirty && !selected && !dragging &&
-        !document.activeElement.closest("article") &&
+        !document.activeElement.closest("article, .heading") &&
         Object.keys(statuses).some(mac => !Object.hasOwn(users, mac))) {
       await perform(async () => {
         display(await requestConfig());
