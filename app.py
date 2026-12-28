@@ -118,17 +118,12 @@ def load_user_config():
     for mac_raw, value in users.items():
         mac = str(mac_raw).upper()
 
-        if isinstance(value, dict):
-            name = str(value.get("name") or mac)
-            order = value.get("id")
-        else:
-            name = str(value)
-            order = None
-
+        if not isinstance(value, dict):
+            value = {"name": str(value)}
+        order = value.get("id")
         parsed_users[mac] = {
-            "name": name,
-            "allow_dnd": isinstance(value, dict) and value.get("allow_dnd") is True,
-            "use_poll": isinstance(value, dict) and value.get("use_poll") is True,
+            "name": str(value.get("name") or mac),
+            "allow_dnd": value.get("allow_dnd") is True,
             "id": order if isinstance(order, int) else None,
         }
 
@@ -215,10 +210,10 @@ def validate_users(payload):
         allow_dnd = entry.get("allow_dnd", False)
         if not isinstance(allow_dnd, bool):
             raise ValueError(f"Ungültige DND-Freigabe für {mac}")
-        use_poll = entry.get("use_poll", False)
-        if not isinstance(use_poll, bool):
+        # Accept the retired flag in older exports without carrying it forward.
+        if "use_poll" in entry and not isinstance(entry["use_poll"], bool):
             raise ValueError(f"Ungültige Poll-Einstellung für {mac}")
-        users[mac] = {"name": name.strip(), "id": order, "allow_dnd": allow_dnd, "use_poll": use_poll}
+        users[mac] = {"name": name.strip(), "id": order, "allow_dnd": allow_dnd}
     return users
 
 
@@ -353,9 +348,10 @@ def clear_probe_state(mac, phone):
 
 def check_phones(pool):
     with state_lock:
-        config, before = current_config()
+        before = load_statuses()
+        # Keep checking the web port until each phone sends its first poll.
         targets = {mac: probe_target(phone) for mac, phone in before.items()
-                   if not config["users"][mac].get("use_poll")}
+                   if not phone.get("last_poll_at")}
     ips = {ip for ip in targets.values() if ip}
     if not ips:
         return
@@ -366,12 +362,14 @@ def check_phones(pool):
 
     results = {ip: (ok, stamp) for ip, ok, stamp in pool.map(probe, ips)}
     with state_lock:
-        config, statuses = current_config()
+        statuses = load_statuses()
         changed = False
         for mac, ip in targets.items():
-            if not ip or mac not in statuses or config["users"][mac].get("use_poll"):
+            if not ip or mac not in statuses:
                 continue
             phone = statuses[mac]
+            if phone.get("last_poll_at"):
+                continue
             if probe_target(phone) != ip or phone.get("updated_at") != before[mac].get("updated_at"):
                 continue
             online, stamp = results[ip]
@@ -401,13 +399,11 @@ def monitor_phones():
             time.sleep(20)
 
 
-def offline_since(phone, user, now):
-    if user.get("use_poll"):
-        # Start monitoring only once this phone has actually used its Poll-URL.
-        if phone.get("last_poll_at"):
-            deadline = datetime.fromisoformat(phone["last_reachable_at"]) + POLL_TIMEOUT
-            if now >= deadline:
-                return deadline
+def offline_since(phone, now):
+    if phone.get("last_poll_at"):
+        deadline = datetime.fromisoformat(phone["last_reachable_at"]) + POLL_TIMEOUT
+        if now >= deadline:
+            return deadline
     elif phone.get("offline_since"):
         return datetime.fromisoformat(phone["offline_since"])
     return None
@@ -441,7 +437,7 @@ def build_phone_payload():
             headings.append({"position": position, "heading": mac["heading"]})
             continue
         phone = statuses.get(mac, {})
-        offline_at = offline_since(phone, user_config[mac], now)
+        offline_at = offline_since(phone, now)
         show_last_seen = offline_at is not None and now - offline_at > SHOW_LAST_SEEN_AFTER
         phones.append(
             {
@@ -486,8 +482,6 @@ def update_status(event: str):
 
     with state_lock:
         user_config, slots = load_user_config()
-        if heartbeat and not user_config.get(mac, {}).get("use_poll"):
-            return jsonify(ok=False, error="Poll-URL nicht aktiviert."), 403
         ensure_user(mac, user_config, slots)
         statuses = load_statuses()
         phone = upsert_phone(statuses, mac)
@@ -526,7 +520,7 @@ def trigger_phone_dnd(mac: str):
             return jsonify({"ok": False, "error": "unknown mac"}), 404
 
         users, _ = load_user_config()
-        if offline_since(phone, users.get(normalized_mac, {}), utc_now()) is not None:
+        if offline_since(phone, utc_now()) is not None:
             return jsonify(ok=False, error="Telefon nicht erreichbar."), 503
         if not users.get(normalized_mac, {}).get("allow_dnd"):
             return jsonify(ok=False, error="DND für dieses Telefon nicht freigegeben."), 403
@@ -724,13 +718,12 @@ def create_admin_app() -> Flask:
         now = utc_now()
         details = request.args.get("details") == "1"
         result = {}
-        for mac, user in config["users"].items():
+        for mac in config["users"]:
             phone = statuses.get(mac, {})
-            state = tile_status(phone, offline_since(phone, user, now))
+            state = tile_status(phone, offline_since(phone, now))
             if details:
-                result[mac] = {"state": state, "ip": phone.get("ip")}
-                if user.get("use_poll"):
-                    result[mac]["last_poll_at"] = phone.get("last_poll_at")
+                result[mac] = {"state": state, "ip": phone.get("ip"),
+                               "last_poll_at": phone.get("last_poll_at")}
             else:
                 result[mac] = state
         return jsonify(result)
@@ -790,21 +783,12 @@ def create_admin_app() -> Flask:
                 return jsonify(users=users, slots=slots)  # Importvorschau
 
         with state_lock:
-            current, statuses = current_config()
+            current, _ = current_config()
             revision = hashlib.sha256(json.dumps(current, sort_keys=True).encode()).hexdigest()
             if request.method == "PUT":
                 if not request.if_match.contains(revision):
                     return jsonify(error="Konfiguration geändert. Bitte Seite neu laden."), 409
                 save_user_config(users, slots)
-                changed = False
-                for mac, phone in statuses.items():
-                    was_poll = current["users"][mac].get("use_poll", False)
-                    if was_poll != users.get(mac, {}).get("use_poll", False):
-                        clear_probe_state(mac, phone)
-                        phone.pop("last_poll_at", None)
-                        changed = True
-                if changed:
-                    save_statuses(statuses)
                 return jsonify(ok=True)
             response = jsonify(current)
             response.set_etag(revision)

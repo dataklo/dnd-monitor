@@ -49,14 +49,14 @@ article.target { border-color:#80e6ca; }
 .ip { margin-top:8px; color:#b5c3d6; overflow-wrap:anywhere; }
 article label { display:flex; align-items:center; gap:8px; margin-top:12px; cursor:pointer; }
 article input[type=checkbox] { width:18px; height:18px; margin:0; accent-color:#80e6ca; }
-.empty label,.empty .ip { display:none; }
+.empty label,.empty .ip,.empty .poll { display:none; }
 .heading { grid-column:1/-1; display:flex; flex-wrap:wrap; gap:8px; border-bottom:1px solid #405068; padding-bottom:10px; }
 .heading input { flex:1 1 200px; min-width:0; font-size:1.2rem; font-weight:bold; }
 strong.offline::before { background:#000; outline:1px solid #8793a5; }
 strong.ringing::before { background:#ffeb52; }
 .poll { cursor:default; color:#b5c3d6; font-size:.85rem; }
 .poll input { font:13px monospace; margin-bottom:.4rem; }
-.poll-state { color:#80e6ca; }
+.poll-state { cursor:pointer; color:#80e6ca; margin-top:.5rem; }
 #actions { margin-top:1rem; }
 #actions summary { cursor:pointer; color:#80e6ca; }
 #actions label { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:.5rem 0; }

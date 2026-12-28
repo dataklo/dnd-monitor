@@ -26,9 +26,13 @@ document.querySelectorAll("#actions input").forEach(input => {
   const event = input.dataset.event;
   input.value = new URL("/status/" + event + "?mac=$mac", dashboard).href;
   input.onclick = () => input.select();
-  const tag = "action_" + event.replace(/-/g, "_") + "_url";
+  const tag = input.dataset.setting || "action_" + event.replace(/-/g, "_") + "_url";
   actionLines.push(`<${tag} perm="R">${input.value}</${tag}>`);
 });
+actionLines.push(
+  '<action_poll_mode perm="R">rel</action_poll_mode>',
+  '<action_poll_period perm="R">60</action_poll_period>'
+);
 actionsXML.value = actionLines.join("\n");
 actionsXML.onclick = () => actionsXML.select();
 
@@ -128,15 +132,12 @@ function cardFor(mac, i) {
   const address = poll.querySelector("input");
   address.value = url.href;
   address.onclick = () => address.select();
-  poll.hidden = !users[mac].use_poll;
-  for (const checkbox of card.querySelectorAll('[type="checkbox"]')) {
-    checkbox.checked = users[mac][checkbox.name] === true;
-    checkbox.onchange = () => {
-      users[mac][checkbox.name] = checkbox.checked;
-      poll.hidden = !users[mac].use_poll;
-      changed();
-    };
-  }
+  const allowDnd = card.querySelector('[name="allow_dnd"]');
+  allowDnd.checked = users[mac].allow_dnd === true;
+  allowDnd.onchange = () => {
+    users[mac].allow_dnd = allowDnd.checked;
+    changed();
+  };
   card.querySelector("small").textContent = mac;
   const input = card.querySelector("input");
   input.value = users[mac].name;

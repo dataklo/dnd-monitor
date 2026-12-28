@@ -40,12 +40,55 @@ class MonitorTest(unittest.TestCase):
                     self.assertEqual(client.get("/api/phones").json["phones"][0]["status"], expected)
                 self.assertEqual(self.admin.get("/api/status").json[mac], expected)
 
+    def test_first_poll_discovers_phone(self):
+        mac = "000000000001"
+        heartbeat = f"/status/heartbeat?mac={mac}"
+        self.assertEqual(self.dashboard.get("/status/heartbeat?mac=$mac").status_code, 400)
+        self.assertEqual(self.admin.get("/api/config").json["users"], {})
+        self.assertEqual(self.dashboard.get(heartbeat).status_code, 200)
+        config = self.admin.get("/api/config").json
+        self.assertNotIn("use_poll", config["users"][mac])
+        self.assertFalse(config["users"][mac]["allow_dnd"])
+        self.assertEqual(config["slots"], [])
+        self.assertTrue(self.admin.get("/api/status?details=1").json[mac]["last_poll_at"])
+
+    def test_legacy_poll_flags_are_ignored(self):
+        a, b = "000000000001", "000000000002"
+        users = {a: {"name": "A", "use_poll": False}, b: {"name": "B", "use_poll": True}}
+        self.g["save_user_config"](users, [a, b])
+        for mac in users:
+            self.assertEqual(self.dashboard.get(f"/status/heartbeat?mac={mac}").status_code, 200)
+        for result in (self.admin.get("/api/config"), self.admin.post("/api/config", json={"users": users})):
+            for user in result.json["users"].values():
+                self.assertNotIn("use_poll", user)
+        self.assertEqual(self.save({"users": users}).status_code, 200)
+        for user in self.admin.get("/api/config").json["users"].values():
+            self.assertNotIn("use_poll", user)
+
+    def test_first_poll_replaces_port_checks(self):
+        mac = "000000000001"
+        source = {"REMOTE_ADDR": "192.168.1.5"}
+        self.dashboard.get(f"/status/dnd-on?mac={mac}", environ_base=source)
+        with self.g["ThreadPoolExecutor"](1) as pool, patch("socket.create_connection") as connect:
+            connect.side_effect = TimeoutError
+            self.g["check_phones"](pool)
+            self.g["check_phones"](pool)
+            self.assertEqual(connect.call_count, 2)
+            self.assertEqual(self.admin.get("/api/status").json[mac], "offline")
+            self.dashboard.get(f"/status/heartbeat?mac={mac}", environ_base=source)
+            self.g["check_phones"](pool)
+            self.assertEqual(connect.call_count, 2)
+            self.assertEqual(self.admin.get("/api/status").json[mac], "dnd")
+            config = self.admin.get("/api/config").json
+            config["users"][mac]["name"] = "Empfang"
+            self.assertEqual(self.save(config).status_code, 200)
+            self.g["check_phones"](pool)
+            self.assertEqual(connect.call_count, 2)
+
     def test_poll_timeout_and_recovery(self):
         mac = "000000000001"
         heartbeat = f"/status/heartbeat?mac={mac}"
-        self.assertEqual(self.dashboard.get(heartbeat).status_code, 403)
-        self.assertEqual(self.admin.get("/api/config").json["users"], {})
-        user = {"name": "A", "use_poll": True, "allow_dnd": True}
+        user = {"name": "A", "allow_dnd": True}
         self.assertEqual(self.save({"users": {mac: user}}).status_code, 200)
         start = datetime(2026, 1, 1, 23, 58, tzinfo=timezone.utc)
 
@@ -81,10 +124,9 @@ class MonitorTest(unittest.TestCase):
             self.assertEqual(phone()["status"], "ringing")
             self.dashboard.get(f"/status/connected?mac={mac}")
             self.assertEqual(phone()["status"], "busy")
-            user["use_poll"] = False
-            self.assertEqual(self.save({"users": {mac: user}}).status_code, 200)
-            self.assertEqual(self.dashboard.get(heartbeat).status_code, 403)
             now += timedelta(hours=1)
+            self.assertEqual(phone()["status"], "offline")
+            self.assertEqual(self.dashboard.get(heartbeat).status_code, 200)
             self.assertEqual(phone()["status"], "busy")
             user["use_poll"] = "false"
             self.assertEqual(self.save({"users": {mac: user}}).status_code, 400)
@@ -123,7 +165,7 @@ class MonitorTest(unittest.TestCase):
         self.dashboard.get("/status/disconnected?mac=" + mac,
                            environ_base={"REMOTE_ADDR": "192.168.1.5"})
         details = self.admin.get("/api/status?details=1").json[mac]
-        self.assertEqual(details, {"ip": "192.168.1.5", "state": "free"})
+        self.assertEqual(details, {"ip": "192.168.1.5", "state": "free", "last_poll_at": None})
         config = self.admin.get("/api/config").json
         config["slots"] = [{"heading": "Büro"}, mac, {"heading": "Homeoffice"}, None]
         with patch.dict(self.g, trigger_dnd_webhook=lambda ip: (True, "ok", 200)):

@@ -233,12 +233,13 @@ Unter **Kacheln verwalten → Snom-Aktions-URLs zum Kopieren** findest du die Ad
 | Verpasster Anruf | `http://<SERVER-IP>:5000/status/missed?mac=$mac` |
 | Anruf verbunden | `http://<SERVER-IP>:5000/status/connected?mac=$mac` |
 | Anruf beendet | `http://<SERVER-IP>:5000/status/disconnected?mac=$mac` |
+| Poll-URL | `http://<SERVER-IP>:5000/status/heartbeat?mac=$mac` |
 
 Bei einem eingehenden Anruf blinkt die gelbe Kachel und zeigt „Klingelt“. Bei reduzierter Bewegung auf dem Tablet bleibt der Text ohne Animation sichtbar. Sobald das Gespräch verbunden ist, leuchtet die Kachel durchgehend gelb. Auch bei verpassten oder beendeten Anrufen endet das Blinken.
 
 ### XML für die Provisionierung
 
-Kopiere den Block unter **Kacheln verwalten → Snom-Aktions-URLs zum Kopieren → XML für die Provisionierung**. Ein Klick in das Textfeld markiert den ganzen Block. Ersetze die bisherigen vier Einträge innerhalb von `<phone-settings>` durch die sechs Zeilen. Im folgenden Beispiel steht `dnd-monitor.example` für den internen Hostnamen des Monitors.
+Kopiere den Block unter **Kacheln verwalten → Snom-Aktions-URLs zum Kopieren → XML für die Provisionierung**. Ein Klick in das Textfeld markiert den ganzen Block. Ersetze die bisherigen Einträge innerhalb von `<phone-settings>` durch den Block. Die [Poll-URL](https://service.snom.com/spaces/wiki/pages/234341222/action_poll_url) ist bei der D-Serie ab Firmware **10.1.35.0** verfügbar. Im folgenden Beispiel steht `dnd-monitor.example` für den internen Hostnamen des Monitors.
 
 ```xml
 <!-- Aktions-URL -->
@@ -248,26 +249,22 @@ Kopiere den Block unter **Kacheln verwalten → Snom-Aktions-URLs zum Kopieren �
 <action_missed_url perm="R">http://dnd-monitor.example:5000/status/missed?mac=$mac</action_missed_url>
 <action_connected_url perm="R">http://dnd-monitor.example:5000/status/connected?mac=$mac</action_connected_url>
 <action_disconnected_url perm="R">http://dnd-monitor.example:5000/status/disconnected?mac=$mac</action_disconnected_url>
+<action_poll_url perm="R">http://dnd-monitor.example:5000/status/heartbeat?mac=$mac</action_poll_url>
+<action_poll_mode perm="R">rel</action_poll_mode>
+<action_poll_period perm="R">60</action_poll_period>
 ```
 
-Die optionale Poll-URL wird separat pro Telefon eingerichtet. Damit bleibt die gemeinsame XML-Vorlage auch für Geräte mit Portprüfung nutzbar.
-
-Bei jedem Event wird die Quell-IP geprüft und nur bei Änderung gespeichert.
+Der [relative Modus](https://service.snom.com/spaces/wiki/pages/234342064/action_poll_mode) sendet die Poll-Meldung alle [60 Sekunden](https://service.snom.com/spaces/wiki/pages/234341808/action_poll_period). Dafür ist kein tägliches Zeitfenster erforderlich.
 
 ### Erreichbarkeit im LAN und VPN
 
-**Standardprüfung** — Der Server prüft direkt gemeldete private IPv4-Adressen (RFC 1918) über TCP-Port 80 mit zwei Sekunden Timeout und 20 Sekunden Pause zwischen Prüfrunden. Nach zwei Fehlschlägen wird die Kachel schwarz und das Umschalten gesperrt. Eine erfolgreiche Verbindung oder direkte Statusmeldung hebt die Sperre auf. Der bisherige Gesprächs- und DND-Status bleibt gespeichert.
+**Polling ist für alle Telefone aktiv.** Die erste gültige Poll-Meldung kann ein neues Telefon anlegen. Es erscheint unter **Ausgeblendet** und hat keine DND-Freigabe. Alte Konfigurationen und Importe mit `use_poll` funktionieren weiterhin. Der Monitor ignoriert diesen Schalter und lässt ihn beim nächsten Speichern weg.
 
-Ein gesperrter Webport oder eine fehlende VPN-Route kann eingeschaltete Telefone als nicht erreichbar erscheinen lassen. Für weitergeleitete Meldungen mit abweichender Quell-IP, öffentliche IPs und IPv6 erfolgt keine aktive Portprüfung.
+- **Bis zur ersten Poll-Meldung** prüft der Monitor direkt gemeldete private IPv4-Adressen (RFC 1918) über TCP-Port 80. Die Prüfung wartet höchstens zwei Sekunden und pausiert 20 Sekunden zwischen den Runden. Nach zwei Fehlversuchen wird die Kachel schwarz. Eine erfolgreiche Verbindung oder direkte Statusmeldung hebt den Ausfall auf. Bei weitergeleiteten Meldungen mit abweichender Quell-IP, öffentlichen IPs und IPv6 entfällt die Portprüfung.
+- **Ab der ersten Poll-Meldung** ersetzt das Lebenszeichen die Portprüfung für dieses Telefon. Nach drei Minuten ohne Poll- oder Aktionsmeldung wird die Kachel schwarz. Die nächste Meldung hebt den Ausfall auf. Eine Poll-Meldung verändert weder Gespräch noch DND.
+- **Bei der Einrichtung** unter **Aktions-URL-Poll-Einstellungen** den Modus **Relativ** und das Intervall **60 Sekunden** prüfen. In der Verwaltung muss sich „Letzte Poll-Meldung“ regelmäßig aktualisieren. Falls das Telefon `$mac` in der Poll-URL nicht ersetzt, in der Verwaltung auf der Kachel die Poll-Meldung aufklappen und die Adresse mit fester MAC übernehmen.
 
-**Optionale Poll-URL pro Telefon** — Wenn das Telefon den Monitor erreicht, der Server das Telefon aber nicht direkt abfragen kann, lässt sich die Portprüfung durch regelmäßige Meldungen ersetzen.
-
-1. In der Verwaltung beim Telefon **Snom-Poll-URL verwenden** anhaken und speichern.
-2. Die eingeblendete URL für dieses Gerät kopieren. Sie enthält die feste MAC-Adresse und endet auf `/status/heartbeat?mac=<MAC>`.
-3. Am Snom unter **Aktions-URL-Poll-Einstellungen** die **Poll-URL** einfügen, den Modus **Relativ** und ein Intervall von **60 Sekunden** wählen. Änderungen übernehmen.
-4. In der Verwaltung prüfen, ob sich „Letzte Poll-Meldung“ regelmäßig aktualisiert. Die Überwachung beginnt mit der ersten Poll-Meldung. Nach drei Minuten ohne Poll- oder Aktionsmeldung wird die Kachel schwarz. Die nächste Meldung hebt den Ausfall auf. Eine Poll-Meldung verändert weder Gespräch noch DND.
-
-Die Poll-URL ist nur für aktivierte Geräte gültig. Zum Wechsel zurück auf die Portprüfung den Haken entfernen und das Polling am Telefon deaktivieren. DND per Klick erfordert weiterhin eine Verbindung vom Monitor zum Telefon.
+DND per Klick erfordert weiterhin eine Verbindung vom Monitor zum Telefon.
 
 ---
 
