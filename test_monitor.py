@@ -72,6 +72,91 @@ class MonitorTest(unittest.TestCase):
         for client in (self.dashboard, self.readonly):
             self.assertNotIn("firmware_version", client.get("/api/phones").json["phones"][0])
 
+    def test_phone_links_follow_direct_lan_addresses_in_management_only(self):
+        mac = "000000000001"
+        self.save({"users": {mac: "Büro"}, "slots": [mac]})
+
+        def link():
+            return self.admin.get("/api/status?details=1").json[mac].get("web_url")
+
+        self.assertIsNone(link())
+        path = "/status/heartbeat?mac=" + mac
+        for ip in ("192.168.11.143", "10.0.2.34", "172.20.1.82"):
+            self.dashboard.get(path, environ_base={"REMOTE_ADDR": ip})
+            self.assertEqual(link(), f"http://{ip}/")
+        for client in (self.dashboard, self.readonly):
+            self.assertNotIn("web_url", client.get("/api/phones").json["phones"][0])
+        for ip in ("127.0.0.1", "169.254.169.254", "203.0.113.1", "192.168.1.2@example.org"):
+            self.dashboard.get(path, environ_base={"REMOTE_ADDR": ip})
+            self.assertIsNone(link())
+        self.dashboard.get(path, headers={"X-Forwarded-For": "192.168.11.143"})
+        self.assertIsNone(link())
+
+    def test_phone_login_redirects_and_privacy(self):
+        mac, ip = "000000000001", "192.168.11.143"
+        self.dashboard.get("/status/heartbeat?mac=" + mac, environ_base={"REMOTE_ADDR": ip})
+        login = "/api/phone-login"
+        path = f"{login}/{mac}/{ip}/"
+        credentials = {"username": "test@example", "password": "special:@/?#%ä"}
+        headers = {"X-DND-Login": "manage"}
+        self.assertEqual(self.admin.get(path).location, f"http://{ip}/")
+        self.assertEqual(self.admin.put(login, json=credentials).status_code, 403)
+        for invalid in ("", "a\nb", 3, "a" * 513):
+            data = {**credentials, "password": invalid}
+            self.assertEqual(self.admin.put(login, json=data, headers=headers).status_code, 400)
+        saved = self.admin.put(login, json=credentials, headers=headers)
+        self.assertEqual(saved.json, {"active": True, "configured": True})
+        self.assertIn("HttpOnly", saved.headers["Set-Cookie"])
+        self.assertIn("SameSite=Strict", saved.headers["Set-Cookie"])
+        self.assertEqual(self.g["PHONE_LOGIN_FILE"].stat().st_mode & 0o777, 0o600)
+        for page in ("", "update.htm"):
+            result = self.admin.get(path + page)
+            self.assertEqual(result.status_code, 302)
+            self.assertEqual(result.location,
+                             f"http://test%40example:special%3A%40%2F%3F%23%25%C3%A4@{ip}/{page}")
+            self.assertEqual(result.data, b"")
+            self.assertTrue(result.cache_control.no_store)
+            self.assertEqual(result.headers["Referrer-Policy"], "no-referrer")
+        for url in (login, "/api/config", "/api/status?details=1"):
+            response = self.admin.get(url)
+            self.assertNotIn(b"special", response.data)
+            self.assertNotIn(b"test@example", response.data)
+        for client in (self.dashboard, self.readonly):
+            self.assertEqual(client.get(login).status_code, 404)
+            self.assertEqual(client.get(path).status_code, 404)
+        self.assertEqual(self.admin.get(path + "command.htm").status_code, 404)
+        self.assertEqual(self.admin.get(path, headers={"Sec-Fetch-Site": "cross-site"}).status_code, 403)
+        self.assertEqual(self.admin.get(path.replace(ip, "192.168.11.1")).status_code, 409)
+        self.dashboard.get("/status/heartbeat?mac=" + mac, environ_base={"REMOTE_ADDR": "10.0.0.2"})
+        self.assertEqual(self.admin.get(path).status_code, 409)
+        self.dashboard.get("/status/heartbeat?mac=" + mac, headers={"X-Forwarded-For": ip})
+        self.assertEqual(self.admin.get(path).status_code, 409)
+
+    def test_phone_login_browser_access_and_revocation(self):
+        login = "/api/phone-login"
+        headers = {"X-DND-Login": "manage"}
+        credentials = {"username": "test", "password": "test password"}
+        self.dashboard.get("/status/heartbeat?mac=000000000001", environ_base={"REMOTE_ADDR": "10.0.0.7"})
+        path = login + "/000000000001/10.0.0.7/"
+        self.admin.put(login, json=credentials, headers=headers)
+        other = self.g["create_admin_app"]().test_client()
+        self.assertEqual(other.get(login).json, {"active": False, "configured": True})
+        self.assertEqual(other.get(path).location, "http://10.0.0.7/")
+        self.assertEqual(other.delete(login, headers=headers).status_code, 403)
+        different = {**credentials, "password": "new password"}
+        self.assertEqual(other.put(login, json=different, headers=headers).status_code, 403)
+        self.assertTrue(other.put(login, json=credentials, headers=headers).json["active"])
+        self.assertEqual(other.get(path).location, "http://test:test%20password@10.0.0.7/")
+        self.assertTrue(self.admin.put(login, json=different, headers=headers).json["active"])
+        self.assertFalse(other.get(login).json["active"])
+        self.assertEqual(other.get(path).location, "http://10.0.0.7/")
+        self.assertFalse(self.admin.post(login, headers=headers).json["active"])
+        self.assertFalse(self.admin.get(login).json["active"])
+        self.assertTrue(other.put(login, json=different, headers=headers).json["active"])
+        self.assertFalse(other.delete(login, headers=headers).json["configured"])
+        self.assertFalse(self.g["PHONE_LOGIN_FILE"].exists())
+        self.assertEqual(other.get(path).location, "http://10.0.0.7/")
+
     def test_firmware_updates_and_invalid_reports(self):
         mac = "000000000001"
         path = "/status/heartbeat?mac=" + mac
@@ -251,7 +336,8 @@ class MonitorTest(unittest.TestCase):
         self.dashboard.get("/status/disconnected?mac=" + mac,
                            environ_base={"REMOTE_ADDR": "192.168.1.5"})
         details = self.admin.get("/api/status?details=1").json[mac]
-        self.assertEqual(details, {"ip": "192.168.1.5", "state": "free", "last_poll_at": None})
+        self.assertEqual(details, {"ip": "192.168.1.5", "state": "free", "last_poll_at": None,
+                                   "web_url": "http://192.168.1.5/"})
         config = self.admin.get("/api/config").json
         config["slots"] = [{"heading": "Büro"}, mac, {"heading": "Homeoffice"}, None]
         with patch.dict(self.g, trigger_dnd_webhook=lambda ip: (True, "ok", 200)):

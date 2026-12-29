@@ -7,6 +7,9 @@ const download = document.querySelector("#export");
 const hiddenGrid = document.querySelector("#hidden");
 const add = document.querySelector("#add");
 const addHeading = document.querySelector("#heading");
+const edit = document.querySelector("#edit");
+let editing = false;
+let loginActive = false;
 let users = {};
 let slots = [];
 let revision;
@@ -46,12 +49,64 @@ actionLines.push(
 actionsXML.value = actionLines.join("\n");
 actionsXML.onclick = () => actionsXML.select();
 
+const loginForm = document.querySelector("#phone-login form");
+const loginButton = loginForm.querySelector("button");
+const logout = document.querySelector("#logout");
+const forget = document.querySelector("#forget");
+const loginResult = document.querySelector("#login-result");
+
+async function phoneLogin(method = "GET") {
+  loginButton.disabled = logout.disabled = forget.disabled = true;
+  loginResult.textContent = "";
+  const options = {method, cache:"no-store", headers:{"X-DND-Login":"manage"}};
+  if (method === "PUT") {
+    options.headers["Content-Type"] = "application/json";
+    options.body = JSON.stringify(Object.fromEntries(new FormData(loginForm)));
+  }
+  try {
+    const response = await fetch("/api/phone-login", options);
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Anmeldung nicht verfügbar.");
+    loginActive = data.active;
+    logout.hidden = forget.hidden = !loginActive;
+    document.querySelector("#login-state").textContent = loginActive ? "· Aktiv" :
+      (data.configured ? "· Browser gesperrt" : "· Aus");
+    document.querySelector("#login-hint").textContent = loginActive
+      ? "Dieser Browser meldet sich an allen Telefonen an. Neue Zugangsdaten melden andere Browser ab."
+      : (data.configured
+        ? "Die hinterlegten Zugangsdaten einmal eingeben, um diesen Browser freizuschalten."
+        : "Den gemeinsamen Webzugang aller Telefone einmal auf dem Monitor hinterlegen.");
+    loginButton.textContent = loginActive ? "Zugangsdaten ändern" :
+      (data.configured ? "Browser freischalten" : "Anmeldung speichern");
+    if (method !== "GET") {
+      loginForm.reset();
+      loginResult.textContent = loginActive ? "Anmeldung aktiviert." :
+        (data.configured ? "Browser abgemeldet." : "Anmeldung gelöscht.");
+    }
+    updateDots();
+  } catch (error) {
+    loginResult.textContent = error.message;
+  } finally {
+    loginButton.disabled = logout.disabled = forget.disabled = false;
+  }
+}
+
+loginForm.onsubmit = event => {
+  event.preventDefault();
+  phoneLogin("PUT");
+};
+logout.onclick = () => phoneLogin("POST");
+forget.onclick = () => {
+  if (confirm("Die gespeicherte Telefon-Anmeldung für alle Browser löschen?")) phoneLogin("DELETE");
+};
+phoneLogin();
+
 function select(mac) {
   selected = mac;
   document.querySelectorAll("article").forEach(card => {
     const active = card.dataset.mac === mac;
     card.classList.toggle("selected", active);
-    card.querySelector(".position").setAttribute("aria-pressed", String(active));
+    card.querySelector(".position")?.setAttribute("aria-pressed", String(active));
   });
   hint.textContent = mac ? users[mac].name + " · Zielplatz wählen oder mit Esc abbrechen." : defaultHint;
 }
@@ -89,12 +144,28 @@ function move(mac, to) {
   grid.children[to].querySelector(".position").focus();
 }
 
+function phoneLink(link, text, base, path, title) {
+  link.textContent = text;
+  if (base) {
+    link.href = base + path;
+    link.title = title + " in neuem Tab öffnen";
+  } else {
+    link.removeAttribute("href");
+    link.removeAttribute("title");
+  }
+}
+
 function updateDots() {
   const labels = {free:"Frei", ringing:"Klingelt", busy:"Im Gespräch", dnd:"DND", offline:"Offline", unknown:"Unbekannt"};
   document.querySelectorAll("article[data-mac]").forEach(card => {
     const info = statuses[card.dataset.mac];
-    card.querySelector(".ip").textContent = "IP: " + (info?.ip || "unbekannt");
-    card.querySelector(".firmware").textContent = "Firmware: " + (info?.firmware_version || "unbekannt");
+    const base = info?.web_url && loginActive
+      ? `/api/phone-login/${card.dataset.mac}/${info.ip}/`
+      : info?.web_url;
+    phoneLink(card.querySelector(".ip"), "IP: " + (info?.ip || "unbekannt"),
+      base, "", "Telefonoberfläche");
+    phoneLink(card.querySelector(".firmware"), "Firmware: " + (info?.firmware_version || "unbekannt"),
+      base, "update.htm", "Firmware-Update");
     card.querySelector(".poll-state").textContent = info?.last_poll_at
       ? "Letzte Poll-Meldung: " + new Date(info.last_poll_at).toLocaleString("de-DE")
       : "Warte auf erste Poll-Meldung";
@@ -112,11 +183,31 @@ function updateDots() {
 
 function cardFor(mac, i) {
   const card = document.querySelector("template").content.firstElementChild.cloneNode(true);
+  if (mac) {
+    card.dataset.mac = mac;
+    card.querySelector("small").textContent = mac;
+    const address = card.querySelector(".poll input");
+    address.value = actionURL("heartbeat", mac);
+    address.onclick = () => address.select();
+  } else {
+    card.classList.add("empty");
+  }
+  if (!editing) {
+    if (mac) {
+      const name = document.createElement("b");
+      name.textContent = users[mac].name;
+      card.replaceChildren(card.querySelector("strong"), name, card.querySelector("small"),
+        card.querySelector(".ip"), card.querySelector(".firmware"), card.querySelector(".poll"));
+    } else {
+      card.textContent = "Freier Platz";
+    }
+    return card;
+  }
   const [position, prev, next, toggle] = card.querySelectorAll("button");
   const hidden = i < 0;
   position.textContent = hidden ? "Auswählen" : "Platz " + (i + 1);
   card.onclick = event => {
-    if (event.target.closest("input, label, .poll, button:not(.position)")) return;
+    if (event.target.closest("a[href], input, label, .poll, button:not(.position)")) return;
     if (selected && selected === mac) select(null);
     else if (selected && !hidden) move(selected, i);
     else if (mac) select(mac);
@@ -136,22 +227,16 @@ function cardFor(mac, i) {
     };
   }
   if (!mac) {
-    card.classList.add("empty");
     toggle.textContent = "Freien Platz entfernen";
     toggle.onclick = () => { slots.splice(i, 1); redraw(); };
     return card;
   }
-  card.dataset.mac = mac;
-  const address = card.querySelector(".poll input");
-  address.value = actionURL("heartbeat", mac);
-  address.onclick = () => address.select();
   const allowDnd = card.querySelector('[name="allow_dnd"]');
   allowDnd.checked = users[mac].allow_dnd === true;
   allowDnd.onchange = () => {
     users[mac].allow_dnd = allowDnd.checked;
     changed();
   };
-  card.querySelector("small").textContent = mac;
   const input = card.querySelector("input");
   input.value = users[mac].name;
   input.setAttribute("aria-label", "Name für " + mac);
@@ -184,6 +269,10 @@ function cardFor(mac, i) {
 function headingFor(slot, i) {
   const row = document.createElement("div");
   row.className = "heading";
+  if (!editing) {
+    row.textContent = slot.heading;
+    return row;
+  }
   row.innerHTML = `<input maxlength="60" aria-label="Zwischenüberschrift">
     <button class="position" aria-label="Überschrift nach oben">↑</button>
     <button aria-label="Überschrift nach unten">↓</button>
@@ -202,12 +291,30 @@ function headingFor(slot, i) {
 
 function render() {
   select(null);
+  dragging = null;
+  document.body.classList.toggle("editing", editing);
+  edit.setAttribute("aria-pressed", String(editing));
+  edit.textContent = editing ? "Bearbeitung beenden" : "Kacheln bearbeiten";
+  hint.hidden = document.querySelector("nav").hidden = !editing;
   grid.replaceChildren(...slots.map((slot, i) =>
     slot?.heading !== undefined ? headingFor(slot, i) : cardFor(slot, i)));
   const visible = new Set(slots);
   hiddenGrid.replaceChildren(...Object.keys(users).filter(mac => !visible.has(mac)).map(mac => cardFor(mac, -1)));
   updateDots();
 }
+
+edit.onclick = () => perform(async () => {
+  if (dirty) {
+    if (!confirm("Ungespeicherte Änderungen verwerfen und Bearbeitung beenden?")) return;
+    const current = await requestConfig();
+    users = current.users;
+    slots = current.slots;
+    dirty = previewing = false;
+    message.textContent = "Ungespeicherte Änderungen verworfen.";
+  }
+  editing = !editing;
+  render();
+});
 
 addHeading.onclick = () => {
   slots.push({heading: slots.some(slot => slot?.heading === "Büro") ? "Homeoffice" : "Büro"});
@@ -239,14 +346,14 @@ async function requestConfig(method = "GET", body) {
 }
 
 async function perform(action) {
-  upload.disabled = download.disabled = save.disabled = addHeading.disabled = add.disabled = hiddenGrid.inert = grid.inert = true;
+  edit.disabled = upload.disabled = download.disabled = save.disabled = addHeading.disabled = add.disabled = hiddenGrid.inert = grid.inert = true;
   try {
     await action();
   } catch (error) {
     message.textContent = error.message;
   } finally {
     hiddenGrid.inert = grid.inert = false;
-    addHeading.disabled = add.disabled = upload.disabled = !revision;
+    edit.disabled = addHeading.disabled = add.disabled = upload.disabled = !revision;
     download.disabled = !revision;
     save.disabled = !dirty;
   }

@@ -7,6 +7,7 @@ import subprocess
 import time
 import hashlib
 import re
+import secrets
 import tempfile
 import json
 import os
@@ -16,7 +17,7 @@ from pathlib import Path
 from threading import Lock
 from threading import Thread
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from urllib.request import HTTPDigestAuthHandler, HTTPPasswordMgrWithDefaultRealm, build_opener
 
 from flask import Flask, Response, jsonify, render_template, request
@@ -25,6 +26,9 @@ from werkzeug.serving import make_server
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
 STATUS_FILE = DATA_DIR / "phones.json"
+PHONE_LOGIN_FILE = DATA_DIR / "phone-login.json"
+LOGIN_COOKIE = "dnd_phone_access"
+LOGIN_PATH = "/api/phone-login"
 DEFAULT_CONFIG_FILE = Path("/opt/dnd-monitor/config/users.json")
 LOCAL_CONFIG_FILE = BASE_DIR / "config" / "users.json"
 
@@ -89,11 +93,15 @@ def load_statuses() -> dict[str, dict]:
 
 
 def save_statuses(statuses: dict[str, dict]) -> None:
+    write_private_json(STATUS_FILE, statuses)
+
+
+def write_private_json(path: Path, payload: dict) -> None:
     with tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", dir=STATUS_FILE.parent, delete=False
+        mode="w", encoding="utf-8", dir=path.parent, delete=False
     ) as tmp:
-        json.dump(statuses, tmp, indent=2, ensure_ascii=False, sort_keys=True)
-    os.replace(tmp.name, STATUS_FILE)
+        json.dump(payload, tmp, indent=2, ensure_ascii=False, sort_keys=True)
+    os.replace(tmp.name, path)
 
 
 def load_user_config():
@@ -758,9 +766,104 @@ def installed_version():
         return "unbekannt"
 
 
+def phone_login():
+    try:
+        return json.loads(PHONE_LOGIN_FILE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+
+
+def phone_access(login):
+    cookie = request.cookies.get(LOGIN_COOKIE, "")
+    return bool(login and compare_digest(cookie.encode(), login["token"].encode()))
+
+
+def valid_login_field(value, limit):
+    return (isinstance(value, str) and 0 < len(value) <= limit
+            and all(c.isprintable() for c in value))
+
+
+def manage_phone_login():
+    # Port 80 has no general login. Only an authorized browser can change
+    # credentials or receive an authenticated redirect.
+    if request.method != "GET" and request.headers.get("X-DND-Login") != "manage":
+        return jsonify(error="Ungültige Anfrage."), 403
+    if request.method == "PUT":
+        if not request.is_json or not request.content_length or request.content_length > 8192:
+            return jsonify(error="Ungültige Anfrage."), 400
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify(error="Zugangsdaten fehlen."), 400
+        username, password = data.get("username"), data.get("password")
+        if not valid_login_field(username, 128) or not valid_login_field(password, 512):
+            return jsonify(error="Benutzername und Passwort prüfen."), 400
+
+    with state_lock:
+        login = phone_login()
+        active = phone_access(login)
+        if request.method == "PUT":
+            if login and not active:
+                # Another browser must prove knowledge of the existing credentials.
+                user_ok = compare_digest(username.encode(), login["username"].encode())
+                password_ok = compare_digest(password.encode(), login["password"].encode())
+                if not user_ok or not password_ok:
+                    return jsonify(error="Die hinterlegten Zugangsdaten stimmen nicht überein."), 403
+            else:
+                login = dict(username=username, password=password, token=secrets.token_urlsafe(32))
+                write_private_json(PHONE_LOGIN_FILE, login)
+            active = True
+        elif request.method == "DELETE":
+            if not active:
+                return jsonify(error="Browser nicht freigeschaltet."), 403
+            PHONE_LOGIN_FILE.unlink()
+            login = None
+            active = False
+        elif request.method == "POST":
+            active = False  # Sign out just this browser.
+
+    response = jsonify(configured=bool(login), active=active)
+    if request.method == "PUT":
+        response.set_cookie(LOGIN_COOKIE, login["token"], path=LOGIN_PATH,
+                            max_age=365 * 86400, httponly=True, samesite="Strict",
+                            secure=request.is_secure)
+    elif request.method in ("POST", "DELETE"):
+        response.delete_cookie(LOGIN_COOKIE, path=LOGIN_PATH)
+    return response
+
+
+def open_phone(mac, ip, page=""):
+    if (request.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"
+            or request.headers.get("Sec-Fetch-Dest", "document") != "document"
+            or "prefetch" in request.headers.get("Sec-Purpose", "")):
+        return "Bitte aus der Verwaltung öffnen.", 403
+    with state_lock:
+        phone = load_statuses().get(mac, {})
+        if probe_target(phone) != ip:
+            return "Telefonadresse geändert oder unbekannt. Bitte die Verwaltung neu laden.", 409
+        login = phone_login()
+    auth = ""
+    if phone_access(login):
+        auth = quote(login["username"], safe="") + ":" + quote(login["password"], safe="") + "@"
+    # Empty response: no credential-bearing URL in the HTML body.
+    return Response(status=302, headers={"Location": f"http://{auth}{ip}/{page}",
+                                         "Referrer-Policy": "no-referrer"})
+
+
 def create_admin_app() -> Flask:
     version = installed_version()
     flask_app = Flask(__name__)
+
+    flask_app.add_url_rule(LOGIN_PATH, view_func=manage_phone_login, methods=["GET", "PUT", "DELETE", "POST"])
+    flask_app.add_url_rule(LOGIN_PATH + "/<mac>/<ip>/", view_func=open_phone)
+    flask_app.add_url_rule(LOGIN_PATH + "/<mac>/<ip>/update.htm", view_func=open_phone,
+                           defaults={"page": "update.htm"})
+
+    @flask_app.after_request
+    def protect_management(response):
+        response.headers["X-Frame-Options"] = "DENY"
+        if request.path.startswith(LOGIN_PATH):
+            response.cache_control.no_store = True
+        return response
 
     @flask_app.get("/")
     def settings():
@@ -781,6 +884,9 @@ def create_admin_app() -> Flask:
             if details:
                 result[mac] = {"state": state, "ip": phone.get("ip"),
                                "last_poll_at": phone.get("last_poll_at")}
+                ip = probe_target(phone)
+                if ip:
+                    result[mac]["web_url"] = f"http://{ip}/"
                 if phone.get("firmware_version"):
                     result[mac]["firmware_version"] = phone["firmware_version"]
                 if phone.get("last_poll_at"):

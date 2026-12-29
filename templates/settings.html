@@ -17,7 +17,10 @@
         <a href="#software" id="release-state" aria-live="polite">Prüfe …</a>
       </div>
     </div>
-    <h1>Kacheln verwalten</h1>
+    <div class="topbar titlebar">
+      <h1>Kacheln verwalten</h1>
+      <button id="edit" aria-pressed="false" disabled>Kacheln bearbeiten</button>
+    </div>
     <details id="actions">
       <summary>Snom-Aktions-URLs zum Kopieren</summary>
       <p>Am Telefon in die gleichnamigen Felder eintragen. Das Telefon ersetzt <code>$mac</code> durch seine MAC-Adresse. Die Poll-URL ist ab Snom-Firmware 10.1.35.0 verfügbar.</p>
@@ -32,8 +35,21 @@
       <label for="actions-xml">XML für die Provisionierung</label>
       <textarea id="actions-xml" readonly rows="10" wrap="off"></textarea>
     </details>
-    <p id="hint" aria-live="polite">Kachel anklicken, dann den Zielplatz wählen. Alternativ am Griff ziehen. Platzänderungen werden automatisch gespeichert.</p>
-    <nav>
+    <details id="phone-login">
+      <summary>Telefon-Anmeldung <output id="login-state"></output></summary>
+      <p id="login-hint"></p>
+      <form method="post" autocomplete="off">
+        <label>Benutzername <input name="username" required maxlength="128" autocapitalize="none" spellcheck="false"></label>
+        <label>Passwort <input type="password" name="password" required maxlength="512"></label>
+        <button type="submit" disabled>Anmeldung speichern</button>
+      </form>
+      <p>Nur für vertrauenswürdige Geräte im LAN oder VPN. Beim Öffnen über HTTP können die Zugangsdaten in der URL, im Browser oder in Protokollen sichtbar sein.</p>
+      <button id="logout" hidden>Diesen Browser abmelden</button>
+      <button id="forget" hidden>Anmeldung für alle löschen</button>
+      <p id="login-result" aria-live="polite"></p>
+    </details>
+    <p id="hint" hidden aria-live="polite">Kachel anklicken, dann den Zielplatz wählen. Alternativ am Griff ziehen. Platzänderungen werden automatisch gespeichert.</p>
+    <nav hidden>
       <button id="add">+ Freier Platz</button>
       <button id="heading">+ Zwischenüberschrift</button>
       <button id="import">Importieren</button>
@@ -44,7 +60,7 @@
     <p role="status">Lade Telefone …</p>
     <section></section>
     <h2>Ausgeblendet</h2>
-    <p>Neue Telefone erscheinen hier. Zum Einblenden auf einen freien Platz ziehen oder „Einblenden“ wählen.</p>
+    <p>Neue Telefone erscheinen hier. Zum Einblenden „Kacheln bearbeiten“ aktivieren.</p>
     <section id="hidden"></section>
     <h2 id="software">Software-Update</h2>
     <p>Installierte Version <code class="revision">{{ version }}</code></p>
@@ -58,8 +74,8 @@
         <button aria-label="Eine Position zurück">←</button>
         <button aria-label="Eine Position vor">→</button>
       </header>
-      <div class="ip"></div>
-      <div class="firmware"></div>
+      <a class="ip" target="_blank" rel="noopener noreferrer" draggable="false"></a>
+      <a class="firmware" target="_blank" rel="noopener noreferrer" draggable="false"></a>
       <input maxlength="120" required>
       <label><input type="checkbox" name="allow_dnd"> DND-Umschalten erlauben</label>
       <details class="poll">

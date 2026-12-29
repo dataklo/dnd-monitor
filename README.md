@@ -151,6 +151,8 @@ damit Telefone weiterhin Status senden können.
 ## Telefone benennen und sortieren
 
 Öffne die Verwaltung unter `http://<SERVER-IP>/` auf Port 80.
+Beim Laden ist die Bearbeitung ausgeschaltet. Über **Kacheln bearbeiten** kannst du Namen, Anordnung, Überschriften und DND-Freigaben ändern. Mit **Bearbeitung beenden** kehrst du zur Ansicht zurück. Falls Änderungen offen sind, kannst du das Verwerfen abbrechen und erst speichern. Der Schalter schützt vor versehentlichen Änderungen und ist keine Zugangskontrolle.
+
 Klicke auf eine Kachel und danach auf ihren Zielplatz. Ein erneuter Klick auf dieselbe Kachel bricht die Auswahl ab.
 Bearbeite die Namen direkt und ziehe eine Kachel am Griff auf ihre Zielposition.
 Auf dem Tablet kannst du die Pfeiltasten verwenden. Belegte Plätze werden getauscht.
@@ -179,6 +181,20 @@ erscheinen ausgeblendet unter ihrer MAC-Adresse. Zugangsdaten sind im Export nic
 
 Port 80 erlaubt die Verwaltung ohne Anmeldung. Beschränke den Zugriff auf
 vertrauenswürdige Geräte. Auf den Ports 5000 und 5001 ist die Verwaltung gesperrt.
+
+### Telefon und Firmware-Seite öffnen
+
+Ein Klick auf die **IP-Adresse** öffnet die Telefonoberfläche in einem neuen Tab. **Firmware** öffnet die Update-Seite desselben Telefons, z. B. `http://192.168.11.143/update.htm`. Dabei startet kein Update. Beide Links funktionieren auch beim Bearbeiten und bei ausgeblendeten Telefonen. Sie erscheinen nur bei direkt gemeldeten privaten IPv4-Adressen im LAN oder VPN. Der Browser muss das Telefon erreichen können.
+
+Für den gemeinsamen Webzugang aller Telefone öffnest du **Telefon-Anmeldung**, trägst Benutzername und Passwort ein und wählst **Anmeldung speichern**. Der Monitor ergänzt die Daten erst beim Öffnen, z. B. `http://benutzer:passwort@192.168.11.143/update.htm`. Sonderzeichen werden automatisch kodiert. Je nach Browser und Telefon kann trotzdem ein Anmeldedialog erscheinen. Die DND-Schaltung bleibt unverändert.
+
+Die erste Einrichtung schaltet diesen Browser frei. In einem weiteren Browser einmal dieselben Daten eingeben und **Browser freischalten** wählen. Die Freigabe gilt per Cookie für maximal ein Jahr. **Diesen Browser abmelden** entfernt das Cookie. **Zugangsdaten ändern** widerruft die anderen Freigaben. **Anmeldung für alle löschen** entfernt die gespeicherten Daten. Bereits im Browser gespeicherte Telefonanmeldungen können bis zum Beenden des Browsers aktiv bleiben.
+
+#### Sicherheit
+
+Die Zugangsdaten stehen auf dem Server im Klartext in `/opt/dnd-monitor/data/phone-login.json` mit Dateirechten `0600`. Sie gehören weder zur exportierten Konfiguration noch zum Git-Repository. HTTP ist unverschlüsselt. Die Ziel-URL kann samt Passwort im Browser, im Verlauf oder in Protokollen sichtbar sein. Zugriff auf den Monitor, die Statusmeldungen und die Telefone auf vertrauenswürdige Geräte im LAN oder VPN beschränken. Die IP-Adresse vor dem Öffnen prüfen.
+
+### Konfiguration von Hand bearbeiten
 
 Alternativ die Konfigurationsdatei öffnen:
 
