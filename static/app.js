@@ -40,6 +40,7 @@ function render(phones = latestPhones) {
   }
   grid.style.gridTemplateRows = rows.join(" ");
 
+  const focusedMac = document.activeElement?.dataset.mac;
   grid.innerHTML = "";
   for (const phone of phones) {
     if (!phone) {
@@ -52,10 +53,11 @@ function render(phones = latestPhones) {
       grid.append(title);
       continue;
     }
-    const tile = document.createElement("article");
+    const canToggle = phone.allow_dnd && phone.status !== "offline" && !READ_ONLY_MODE;
+    const tile = document.createElement(canToggle ? "button" : "article");
     tile.className = `tile ${phone.status}`;
 
-    tile.innerHTML = '<div class="name"></div>';
+    tile.innerHTML = '<span class="name"></span>';
     tile.firstChild.textContent = phone.display_name;
     if (phone.status === "ringing") {
       const label = document.createElement("small");
@@ -68,14 +70,14 @@ function render(phones = latestPhones) {
       tile.append(seen);
     }
 
-    const nameNode = tile.querySelector(".name");
-    if (nameNode && phone.allow_dnd && phone.status !== "offline" && !READ_ONLY_MODE) {
-      nameNode.style.cursor = "pointer";
-      nameNode.title = "Klicken: DND am Telefon auslösen";
+    if (canToggle) {
+      tile.type = "button";
+      tile.dataset.mac = phone.mac;
+      tile.title = "DND am Telefon umschalten";
 
       const trigger = async () => {
         if (!warning.hidden) return;
-        const confirmed = window.confirm(`DND für ${phone.display_name} wirklich toggeln?`);
+        const confirmed = window.confirm(`DND für ${phone.display_name} wirklich umschalten?`);
         if (!confirmed) {
           return;
         }
@@ -104,10 +106,11 @@ function render(phones = latestPhones) {
         }
       };
 
-      nameNode.addEventListener("click", trigger);
+      tile.addEventListener("click", trigger);
     }
 
     grid.appendChild(tile);
+    if (canToggle && phone.mac === focusedMac) tile.focus({preventScroll: true});
   }
 }
 

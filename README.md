@@ -280,7 +280,7 @@ DND per Klick erfordert weiterhin eine Verbindung vom Monitor zum Telefon.
 
 Setze in der Verwaltung pro Telefon den Haken **DND-Umschalten erlauben** und wähle **Speichern**. Ohne Freigabe (auch bei alten Konfigurationen) ist der Schaltbefehl gesperrt. Statusmeldungen funktionieren weiterhin.
 
-Ein Klick auf den **Namen** einer Kachel kann DND direkt am Telefon schalten.
+Tippe in der Hauptansicht auf eine beliebige Stelle der freigegebenen Kachel und bestätige das Umschalten. Mit der Tastatur funktionieren auch Eingabetaste und Leertaste.
 
 Server-seitig wird dafür ein Request in dieser Form ausgelöst:
 
