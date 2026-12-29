@@ -159,7 +159,11 @@ Lücke bleibt der alte Platz frei. Entfernen eines freien Platzes rückt den Res
 **Ausblenden** lässt den Platz frei. **Einblenden** nutzt die erste Lücke oder
 hängt das Telefon an. Alternativ ein ausgeblendetes Telefon direkt auf einen
 freien Platz ziehen. Neue Telefone bleiben bis dahin ausgeblendet.
-Die IP-Adresse stammt aus der letzten Statusmeldung. Mit **+ Zwischenüberschrift** ergänzt du z. B. Büro oder Homeoffice. Bearbeite den Titel, verschiebe ihn mit den Pfeilen und wähle **Speichern**. Jede Überschrift beginnt eine neue Zeile auf beiden Dashboards.
+Mit **+ Zwischenüberschrift** ergänzt du z. B. Büro oder Homeoffice. Bearbeite den Titel, verschiebe ihn mit den Pfeilen und wähle **Speichern**. Jede Überschrift beginnt eine neue Zeile auf beiden Dashboards.
+
+Die IP-Adresse stammt aus der letzten Statusmeldung. Darunter zeigt die Verwaltung für jedes Telefon die zuletzt erkannte **Firmware-Version**. Der Monitor liest sie bei Aktions- und Poll-Meldungen aus dem HTTP-Header `User-Agent` des Snom-Telefons. Die Versionsnummer bleibt auch bei einem Ausfall gespeichert. Solange keine Version erkannt wurde, erscheint „Firmware: unbekannt“.
+
+Bei angepasstem User-Agent kannst du die Poll-URL am Telefon optional um `&fw=$firmware_version` ergänzen (in XML `&amp;fw=$firmware_version`), sofern die Firmware diese Variable auflöst. Der Monitor akzeptiert z. B. `10.1.175.10` oder `snomD385-SIP 10.1.175.10`. Leere oder nicht ersetzte Werte überschreiben den letzten bekannten Stand nicht.
 
 Der Statuspunkt zeigt alle drei Sekunden Frei (grün), Klingelt oder Im Gespräch (gelb),
 DND (rot), Offline (schwarz) oder Unbekannt (grau). Je nach Bildschirmbreite erscheinen 4, 2 oder 1 Kachel pro Zeile.

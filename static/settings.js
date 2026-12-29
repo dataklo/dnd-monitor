@@ -94,6 +94,7 @@ function updateDots() {
   document.querySelectorAll("article[data-mac]").forEach(card => {
     const info = statuses[card.dataset.mac];
     card.querySelector(".ip").textContent = "IP: " + (info?.ip || "unbekannt");
+    card.querySelector(".firmware").textContent = "Firmware: " + (info?.firmware_version || "unbekannt");
     card.querySelector(".poll-state").textContent = info?.last_poll_at
       ? "Letzte Poll-Meldung: " + new Date(info.last_poll_at).toLocaleString("de-DE")
       : "Warte auf erste Poll-Meldung";

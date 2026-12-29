@@ -53,6 +53,43 @@ class MonitorTest(unittest.TestCase):
         self.assertTrue(self.admin.get("/api/status?details=1").json[mac]["last_poll_at"])
         self.assertEqual(self.admin.get("/api/status").json[mac], "unknown")
 
+    def test_snom_firmware_in_management_only(self):
+        office, home = "000000000001", "000000000002"
+        self.assertEqual(self.save({"users": {office: "Büro", home: "Homeoffice"},
+                                    "slots": [office]}).status_code, 200)
+        agent = "Mozilla/4.0 (compatible; snomD385-SIP 10.1.169.16 2010.12-00001 000000000001)"
+        response = self.dashboard.get("/status/dnd-on?mac=" + office, headers={"User-Agent": agent})
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("firmware_version", response.json["state"])
+        self.readonly.get("/status/heartbeat?mac=" + home,
+                          headers={"User-Agent": "snomD385-SIP/10.1.175.10"})
+        details = self.admin.get("/api/status?details=1").json
+        self.assertEqual(details[office]["firmware_version"], "10.1.169.16")
+        self.assertEqual(details[home]["firmware_version"], "10.1.175.10")
+        self.assertNotIn("Mozilla", self.g["STATUS_FILE"].read_text())
+        self.assertEqual(self.admin.get("/api/status").json[office], "dnd")
+        self.assertNotIn("firmware_version", self.admin.get("/api/config").json["users"][office])
+        for client in (self.dashboard, self.readonly):
+            self.assertNotIn("firmware_version", client.get("/api/phones").json["phones"][0])
+
+    def test_firmware_updates_and_invalid_reports(self):
+        mac = "000000000001"
+        path = "/status/heartbeat?mac=" + mac
+
+        def version():
+            return self.admin.get("/api/status?details=1").json[mac].get("firmware_version")
+
+        self.dashboard.get(path, headers={"User-Agent": "Mozilla/5.0 Chrome/123.0.0.0"})
+        self.assertIsNone(version())
+        self.dashboard.get(path + "&fw=snomD385-SIP%2010.1.35.0")
+        self.assertEqual(version(), "10.1.35.0")
+        self.dashboard.get(path, headers={"User-Agent": "snomD385-SIP 10.1.175.10"})
+        for suffix in ("", "&fw=$firmware_version", "&fw=10.1.0.1<script>", "&fw=1.2.3&fw=4.5.6"):
+            self.dashboard.get(path + suffix)
+            self.assertEqual(version(), "10.1.175.10")
+        self.dashboard.get(path + "&fw=10.1.180.1")
+        self.assertEqual(version(), "10.1.180.1")
+
     def test_poll_status_per_device(self):
         office, home = "000000000001", "000000000002"
         config = {"users": {office: "Büro", home: "Homeoffice"}, "slots": [office, home]}

@@ -262,6 +262,33 @@ def upsert_phone(statuses: dict[str, dict], mac: str) -> dict:
     return statuses[mac]
 
 
+FIRMWARE_NUMBER = r"[0-9]{1,5}(?:\.[0-9]{1,5}){2,3}"
+SNOM_FIRMWARE = re.compile(
+    rf"\bsnom\s*[a-z0-9]{{1,20}}(?:-SIP)?[ /]+({FIRMWARE_NUMBER})(?=$|[\s;)])",
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def reported_firmware():
+    # Snom includes the phone version before the bootloader version in its HTTP user agent.
+    match = SNOM_FIRMWARE.search(request.headers.get("User-Agent", ""))
+    if match:
+        return match.group(1)
+    values = request.args.getlist("fw")
+    if len(values) == 1:
+        value = values[0].strip()
+        if re.fullmatch(FIRMWARE_NUMBER, value):
+            return value
+        match = SNOM_FIRMWARE.fullmatch(value)
+        if match:
+            return match.group(1)
+    return None
+
+
+def public_phone_state(phone):
+    return {key: value for key, value in phone.items() if key != "firmware_version"}
+
+
 def request_ip() -> str | None:
     forwarded = request.headers.get("X-Forwarded-For", "")
     if forwarded:
@@ -450,7 +477,7 @@ def build_phone_payload():
                 "ringing": bool(phone.get("ringing", False)),
                 "last_event": phone.get("last_event", "config-only"),
                 "updated_at": phone.get("updated_at"),
-                **phone,
+                **public_phone_state(phone),
                 "allow_dnd": user_config[mac].get("allow_dnd", False),
                 "position": position,
                 "display_name": get_display_name(mac, user_config),
@@ -507,11 +534,14 @@ def update_status(event: str):
     if not MAC_PATTERN.fullmatch(mac):
         return jsonify(ok=False, error="invalid mac"), 400
 
+    firmware = reported_firmware()
     with state_lock:
         user_config, slots = load_user_config()
         ensure_user(mac, user_config, slots)
         statuses = load_statuses()
         phone = upsert_phone(statuses, mac)
+        if firmware:
+            phone["firmware_version"] = firmware
         clear_probe_state(mac, phone)
         stamp = utc_now_iso()
         phone["last_reachable_at"] = stamp
@@ -533,7 +563,7 @@ def update_status(event: str):
         response = Response(status=200)
         response.cache_control.no_store = True
         return response
-    return jsonify({"ok": True, "mac": mac, "event": event, "state": phone})
+    return jsonify({"ok": True, "mac": mac, "event": event, "state": public_phone_state(phone)})
 
 
 def trigger_phone_dnd(mac: str):
@@ -751,6 +781,8 @@ def create_admin_app() -> Flask:
             if details:
                 result[mac] = {"state": state, "ip": phone.get("ip"),
                                "last_poll_at": phone.get("last_poll_at")}
+                if phone.get("firmware_version"):
+                    result[mac]["firmware_version"] = phone["firmware_version"]
                 if phone.get("last_poll_at"):
                     result[mac]["last_poll_values"] = phone.get("last_poll_values", {})
             else:
