@@ -233,7 +233,7 @@ Unter **Kacheln verwalten → Snom-Aktions-URLs zum Kopieren** findest du die Ad
 | Verpasster Anruf | `http://<SERVER-IP>:5000/status/missed?mac=$mac` |
 | Anruf verbunden | `http://<SERVER-IP>:5000/status/connected?mac=$mac` |
 | Anruf beendet | `http://<SERVER-IP>:5000/status/disconnected?mac=$mac` |
-| Poll-URL | `http://<SERVER-IP>:5000/status/heartbeat?mac=$mac` |
+| Poll-URL | `http://<SERVER-IP>:5000/status/heartbeat?mac=$mac&dnd=$dnd_mode1&calls=$nr_ongoing_calls` |
 
 Bei einem eingehenden Anruf blinkt die gelbe Kachel und zeigt „Klingelt“. Bei reduzierter Bewegung auf dem Tablet bleibt der Text ohne Animation sichtbar. Sobald das Gespräch verbunden ist, leuchtet die Kachel durchgehend gelb. Auch bei verpassten oder beendeten Anrufen endet das Blinken.
 
@@ -249,19 +249,27 @@ Kopiere den Block unter **Kacheln verwalten → Snom-Aktions-URLs zum Kopieren �
 <action_missed_url perm="R">http://dnd-monitor.example:5000/status/missed?mac=$mac</action_missed_url>
 <action_connected_url perm="R">http://dnd-monitor.example:5000/status/connected?mac=$mac</action_connected_url>
 <action_disconnected_url perm="R">http://dnd-monitor.example:5000/status/disconnected?mac=$mac</action_disconnected_url>
-<action_poll_url perm="R">http://dnd-monitor.example:5000/status/heartbeat?mac=$mac</action_poll_url>
+<action_poll_url perm="R">http://dnd-monitor.example:5000/status/heartbeat?mac=$mac&amp;dnd=$dnd_mode1&amp;calls=$nr_ongoing_calls</action_poll_url>
 <action_poll_mode perm="R">rel</action_poll_mode>
 <action_poll_period perm="R">60</action_poll_period>
 ```
 
 Der [relative Modus](https://service.snom.com/spaces/wiki/pages/234342064/action_poll_mode) sendet die Poll-Meldung alle [60 Sekunden](https://service.snom.com/spaces/wiki/pages/234341808/action_poll_period). Dafür ist kein tägliches Zeitfenster erforderlich.
 
+### Status pro Telefon abgleichen
+
+Bei gemeinsamer Rufnummer bleibt jede MAC-Adresse eine eigene Kachel. Die Poll-URL fragt nach dem lokalen DND-Zustand der ersten Identität (`$dnd_mode1`) und der Zahl laufender Gespräche (`$nr_ongoing_calls`). Die normalen Aktions-URLs melden Änderungen weiterhin sofort. In XML steht zwischen den Parametern `&amp;`, im Eingabefeld des Telefons ein einfaches `&`.
+
+Teste die neue Poll-URL zunächst an einem Gerät. [Snom dokumentiert die Variablen](https://github.com/Snomio/Documentation/blob/master/docs/xml_minibrowser/triggering.md#runtime-variables), weist aber auf Unterschiede je nach Ereignis hin. Klappe in der Verwaltung **Letzte Poll-Meldung** auf. Prüfe bei ein- und ausgeschaltetem DND sowie während eines längeren Gesprächs, ob die angezeigten Werte nach dem nächsten Poll stimmen. Bei einer anderen lokalen Identität die Ziffer in `$dnd_mode1` anpassen.
+
+Der Monitor wertet DND (`on`/`off` oder `1`/`0`) und Gesprächszahl separat aus. Bei „nicht gemeldet“ bleibt der zuletzt bekannte Wert erhalten. Das gilt auch für die alte Poll-URL ohne Statusparameter. Eine Kachel mit ausschließlich einem Lebenszeichen bleibt grau, bis ein Status vorliegt. Ein Gesprächszähler von null beendet kein Klingeln. Dafür gibt es die Ereignisse „Verpasster Anruf“ und „Anruf beendet“.
+
 ### Erreichbarkeit im LAN und VPN
 
 **Polling ist für alle Telefone aktiv.** Die erste gültige Poll-Meldung kann ein neues Telefon anlegen. Es erscheint unter **Ausgeblendet** und hat keine DND-Freigabe. Alte Konfigurationen und Importe mit `use_poll` funktionieren weiterhin. Der Monitor ignoriert diesen Schalter und lässt ihn beim nächsten Speichern weg.
 
 - **Bis zur ersten Poll-Meldung** prüft der Monitor direkt gemeldete private IPv4-Adressen (RFC 1918) über TCP-Port 80. Die Prüfung wartet höchstens zwei Sekunden und pausiert 20 Sekunden zwischen den Runden. Nach zwei Fehlversuchen wird die Kachel schwarz. Eine erfolgreiche Verbindung oder direkte Statusmeldung hebt den Ausfall auf. Bei weitergeleiteten Meldungen mit abweichender Quell-IP, öffentlichen IPs und IPv6 entfällt die Portprüfung.
-- **Ab der ersten Poll-Meldung** ersetzt das Lebenszeichen die Portprüfung für dieses Telefon. Nach drei Minuten ohne Poll- oder Aktionsmeldung wird die Kachel schwarz. Die nächste Meldung hebt den Ausfall auf. Eine Poll-Meldung verändert weder Gespräch noch DND.
+- **Ab der ersten Poll-Meldung** ersetzt das Lebenszeichen die Portprüfung für dieses Telefon. Nach drei Minuten ohne Poll- oder Aktionsmeldung wird die Kachel schwarz. Die nächste Meldung hebt den Ausfall auf.
 - **Bei der Einrichtung** unter **Aktions-URL-Poll-Einstellungen** den Modus **Relativ** und das Intervall **60 Sekunden** prüfen. In der Verwaltung muss sich „Letzte Poll-Meldung“ regelmäßig aktualisieren. Falls das Telefon `$mac` in der Poll-URL nicht ersetzt, in der Verwaltung auf der Kachel die Poll-Meldung aufklappen und die Adresse mit fester MAC übernehmen.
 
 DND per Klick erfordert weiterhin eine Verbindung vom Monitor zum Telefon.

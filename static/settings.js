@@ -20,14 +20,24 @@ const defaultHint = hint.textContent;
 const dashboard = new URL("/", location.href);
 dashboard.port = "5000";
 document.querySelector("#dashboard").href = dashboard.href;
+
+function actionURL(event, mac = "$mac") {
+  const url = new URL("/status/" + event, dashboard);
+  // Snom expects literal $ placeholders in both the Web UI and provisioning XML.
+  url.search = "?mac=" + mac;
+  if (event === "heartbeat") url.search += "&dnd=$dnd_mode1&calls=$nr_ongoing_calls";
+  return url.href;
+}
+
 const actionsXML = document.querySelector("#actions-xml");
 const actionLines = ["<!-- Aktions-URL -->"];
 document.querySelectorAll("#actions input").forEach(input => {
   const event = input.dataset.event;
-  input.value = new URL("/status/" + event + "?mac=$mac", dashboard).href;
+  input.value = actionURL(event);
   input.onclick = () => input.select();
   const tag = input.dataset.setting || "action_" + event.replace(/-/g, "_") + "_url";
-  actionLines.push(`<${tag} perm="R">${input.value}</${tag}>`);
+  const xmlURL = input.value.replace(/&/g, "&amp;");
+  actionLines.push(`<${tag} perm="R">${xmlURL}</${tag}>`);
 });
 actionLines.push(
   '<action_poll_mode perm="R">rel</action_poll_mode>',
@@ -87,6 +97,11 @@ function updateDots() {
     card.querySelector(".poll-state").textContent = info?.last_poll_at
       ? "Letzte Poll-Meldung: " + new Date(info.last_poll_at).toLocaleString("de-DE")
       : "Warte auf erste Poll-Meldung";
+    const values = info?.last_poll_values;
+    const dnd = values?.dnd == null ? "nicht gemeldet" : (values.dnd ? "ein" : "aus");
+    card.querySelector(".poll-values").textContent = info?.last_poll_at
+      ? `DND: ${dnd} · Gespräche: ${values?.calls ?? "nicht gemeldet"}`
+      : "";
     const state = info?.state || "unknown";
     const dot = card.querySelector("strong");
     dot.className = state;
@@ -126,11 +141,8 @@ function cardFor(mac, i) {
     return card;
   }
   card.dataset.mac = mac;
-  const poll = card.querySelector(".poll");
-  const url = new URL("/status/heartbeat", dashboard);
-  url.searchParams.set("mac", mac);
-  const address = poll.querySelector("input");
-  address.value = url.href;
+  const address = card.querySelector(".poll input");
+  address.value = actionURL("heartbeat", mac);
   address.onclick = () => address.select();
   const allowDnd = card.querySelector('[name="allow_dnd"]');
   allowDnd.checked = users[mac].allow_dnd === true;

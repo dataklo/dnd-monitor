@@ -28,7 +28,7 @@
       <label>Anruf verbunden <input readonly data-event="connected"></label>
       <label>Anruf beendet <input readonly data-event="disconnected"></label>
       <label>Poll-URL <input readonly data-event="heartbeat" data-setting="action_poll_url"></label>
-      <p>Aktions-URL-Poll-Einstellungen · Modus „Relativ“ · alle 60 Sekunden</p>
+      <p>Modus „Relativ“ · alle 60 Sekunden · DND der ersten Identität. Unter „Letzte Poll-Meldung“ siehst du die vom Telefon gelieferten Werte.</p>
       <label for="actions-xml">XML für die Provisionierung</label>
       <textarea id="actions-xml" readonly rows="10" wrap="off"></textarea>
     </details>
@@ -63,6 +63,7 @@
       <label><input type="checkbox" name="allow_dnd"> DND-Umschalten erlauben</label>
       <details class="poll">
         <summary class="poll-state"></summary>
+        <div class="poll-values"></div>
         <input readonly aria-label="Poll-URL zum Kopieren">
       </details>
       <button class="toggle"></button>

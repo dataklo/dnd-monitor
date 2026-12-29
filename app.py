@@ -420,6 +420,9 @@ def tile_status(phone, offline_at):
         return "busy"
     if phone.get("dnd"):
         return "dnd"
+    # A phone first discovered by heartbeat has not necessarily reported idle.
+    if phone.get("last_event") == "created":
+        return "unknown"
     return "free"
 
 
@@ -466,6 +469,30 @@ def phones_response():
     return response
 
 
+def apply_poll(phone, args, stamp):
+    """Only apply concrete values. Some firmware leaves URL variables unexpanded."""
+    values = {}
+    dnd = args.getlist("dnd")
+    if len(dnd) == 1:
+        mode = dnd[0].strip().lower()
+        if mode in ("on", "off", "1", "0"):
+            values["dnd"] = phone["dnd"] = mode in ("on", "1")
+
+    calls = args.getlist("calls")
+    if len(calls) == 1 and re.fullmatch(r"[0-9]{1,3}", calls[0]):
+        values["calls"] = int(calls[0])
+        phone["connected"] = values["calls"] > 0
+        # A ringing call may have zero connected lines.
+        if phone["connected"]:
+            phone["ringing"] = False
+
+    phone["last_poll_at"] = stamp
+    phone["last_poll_values"] = values
+    if phone.get("last_event") == "created" and "dnd" in values and "calls" in values:
+        phone["last_event"] = "poll"
+        phone["updated_at"] = stamp
+
+
 def update_status(event: str):
     heartbeat = event == "heartbeat"
     change = {} if heartbeat else EVENT_MAP.get(event)
@@ -489,7 +516,7 @@ def update_status(event: str):
         stamp = utc_now_iso()
         phone["last_reachable_at"] = stamp
         if heartbeat:
-            phone["last_poll_at"] = stamp
+            apply_poll(phone, request.args, stamp)
         else:
             phone.update(change)
             phone["last_event"] = event
@@ -724,6 +751,8 @@ def create_admin_app() -> Flask:
             if details:
                 result[mac] = {"state": state, "ip": phone.get("ip"),
                                "last_poll_at": phone.get("last_poll_at")}
+                if phone.get("last_poll_at"):
+                    result[mac]["last_poll_values"] = phone.get("last_poll_values", {})
             else:
                 result[mac] = state
         return jsonify(result)

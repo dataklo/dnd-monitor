@@ -51,6 +51,55 @@ class MonitorTest(unittest.TestCase):
         self.assertFalse(config["users"][mac]["allow_dnd"])
         self.assertEqual(config["slots"], [])
         self.assertTrue(self.admin.get("/api/status?details=1").json[mac]["last_poll_at"])
+        self.assertEqual(self.admin.get("/api/status").json[mac], "unknown")
+
+    def test_poll_status_per_device(self):
+        office, home = "000000000001", "000000000002"
+        config = {"users": {office: "Büro", home: "Homeoffice"}, "slots": [office, home]}
+        self.assertEqual(self.save(config).status_code, 200)
+
+        def poll(mac, dnd, calls):
+            response = self.dashboard.get("/status/heartbeat", query_string={
+                "mac": mac, "dnd": dnd, "calls": calls,
+            })
+            self.assertEqual(response.status_code, 200)
+
+        poll(office, "off", 2)
+        poll(home, "on", 0)
+        for client in (self.dashboard, self.readonly):
+            phones = client.get("/api/phones").json["phones"]
+            self.assertEqual([p["status"] for p in phones], ["busy", "dnd"])
+        details = self.admin.get("/api/status?details=1").json
+        self.assertEqual(details[office]["last_poll_values"], {"calls": 2, "dnd": False})
+        self.assertEqual(details[home]["last_poll_values"], {"calls": 0, "dnd": True})
+
+        # A later snapshot corrects missed call-end and DND-off actions.
+        poll(office, "off", 0)
+        self.assertEqual(self.admin.get("/api/status").json, {office: "free", home: "dnd"})
+        poll(home, "off", 0)
+        self.assertEqual(self.admin.get("/api/status").json[home], "free")
+
+    def test_missing_poll_values_keep_actions(self):
+        mac = "000000000001"
+        path = "/status/heartbeat?mac=" + mac
+        self.dashboard.get("/status/dnd-on?mac=" + mac)
+        self.dashboard.get("/status/connected?mac=" + mac)
+        for params in ("", "&dnd=&calls=", "&dnd=$dnd_mode1&calls=$nr_ongoing_calls",
+                       "&dnd=nope&calls=-1", "&dnd=off&dnd=on&calls=0&calls=1"):
+            with self.subTest(params=params):
+                self.assertEqual(self.dashboard.get(path + params).status_code, 200)
+                info = self.admin.get("/api/status?details=1").json[mac]
+                self.assertEqual(info["last_poll_values"], {})
+                self.assertEqual(info["state"], "busy")
+        self.dashboard.get(path + "&calls=0")
+        self.assertEqual(self.admin.get("/api/status").json[mac], "dnd")
+        self.dashboard.get(path + "&dnd=off&calls=$nr_ongoing_calls")
+        self.assertEqual(self.admin.get("/api/status").json[mac], "free")
+        self.dashboard.get("/status/incoming?mac=" + mac)
+        self.dashboard.get(path + "&dnd=off&calls=0")
+        self.assertEqual(self.admin.get("/api/status").json[mac], "ringing")
+        self.dashboard.get(path + "&calls=1")
+        self.assertEqual(self.admin.get("/api/status").json[mac], "busy")
 
     def test_legacy_poll_flags_are_ignored(self):
         a, b = "000000000001", "000000000002"
