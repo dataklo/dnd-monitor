@@ -14,10 +14,10 @@ import json
 import os
 from datetime import datetime, timedelta, timezone
 from hmac import compare_digest
+from http.client import RemoteDisconnected
 from http.cookiejar import CookieJar
 from pathlib import Path
-from threading import Lock
-from threading import Thread
+from threading import Event, Lock, Thread
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import (
@@ -51,7 +51,6 @@ def resolve_config_file() -> Path:
 CONFIG_FILE = resolve_config_file()
 
 state_lock = Lock()
-dnd_in_progress: set[str] = set()
 
 
 EVENT_MAP = {
@@ -71,6 +70,7 @@ WEBHOOK_USER = "root"
 WEBHOOK_PASSWORD = "lbs2021"
 WEBHOOK_KEY = "DND"
 DND_COOLDOWN_SECONDS = 5
+DND_CONFIRM_SECONDS = 2
 POLL_TIMEOUT = timedelta(minutes=3)
 DIALING_TIMEOUT = timedelta(minutes=2)
 SHOW_LAST_SEEN_AFTER = timedelta(minutes=10)
@@ -351,10 +351,14 @@ class PhoneDigestAuthHandler(HTTPDigestAuthHandler):
         # recursively re-submit an already rejected Authorization header.
         if req.has_header(self.auth_header):
             return None
+        # Digest needs only the headers. Release the first connection before
+        # opening a second one on a phone with limited HTTPS connections.
+        fp.close()
         return super().http_error_401(req, fp, code, msg, headers)
 
 
-def trigger_dnd_webhook(ip: str) -> tuple[bool, str, int | None]:
+def trigger_dnd_webhook(ip: str) -> tuple[bool | None, str, int | None]:
+    """A None outcome means the toggle may have executed without a response."""
     url = phone_url(ip, "command.htm") + "?" + urlencode({"key": WEBHOOK_KEY})
 
     password_mgr = HTTPPasswordMgrWithDefaultRealm()
@@ -387,6 +391,10 @@ def trigger_dnd_webhook(ip: str) -> tuple[bool, str, int | None]:
             reason = exc.reason if isinstance(exc, URLError) else exc
             if isinstance(reason, ConnectionRefusedError):
                 return False, f"{ip} lehnt die HTTPS-Verbindung auf Port 443 ab.", None
+            if isinstance(reason, RemoteDisconnected):
+                return None, f"{ip} hat die HTTPS-Verbindung ohne Antwort geschlossen.", None
+            if isinstance(reason, (ConnectionResetError, ssl.SSLEOFError, TimeoutError)):
+                return None, f"Keine HTTPS-Antwort von {ip}.", None
             return False, f"HTTPS-Verbindung zu {ip} fehlgeschlagen ({reason}).", None
 
 
@@ -579,6 +587,25 @@ def phones_response():
     return response
 
 
+class PendingDnd:
+    def __init__(self, ip: str, previous: bool | None):
+        self.ip = ip
+        self.previous = previous
+        self.confirmed = Event()
+
+    def observe(self, phone, event, change):
+        if "dnd" not in change or probe_target(phone) != self.ip:
+            return
+        # With no baseline only an explicit DND action identifies a change.
+        if self.previous is None and event not in ("dnd-on", "dnd-off"):
+            return
+        if change["dnd"] != self.previous:
+            self.confirmed.set()
+
+
+dnd_in_progress: dict[str, PendingDnd] = {}
+
+
 def apply_snapshot(phone, args, stamp, *, ready=False):
     """Only apply concrete values. Some firmware leaves URL variables unexpanded."""
     values = {}
@@ -600,12 +627,13 @@ def apply_snapshot(phone, args, stamp, *, ready=False):
     if ready:
         phone.update(last_event="ready", updated_at=stamp, last_ready_at=stamp,
                      last_ready_values=values)
-        return
+        return values
     phone["last_poll_at"] = stamp
     phone["last_poll_values"] = values
     if phone.get("last_event") == "created" and "dnd" in values and "calls" in values:
         phone["last_event"] = "poll"
         phone["updated_at"] = stamp
+    return values
 
 
 def update_status(event: str):
@@ -637,7 +665,7 @@ def update_status(event: str):
         stamp = utc_now_iso()
         phone["last_reachable_at"] = stamp
         if heartbeat or ready:
-            apply_snapshot(phone, request.args, stamp, ready=ready)
+            change = apply_snapshot(phone, request.args, stamp, ready=ready)
         else:
             phone.update(change)
             if event == "offhook" and not phone.get("ringing") and not phone.get("connected"):
@@ -654,6 +682,9 @@ def update_status(event: str):
 
         save_statuses(statuses)
         awaiting_status.discard(mac)
+        pending = dnd_in_progress.get(mac)
+        if pending:
+            pending.observe(phone, event, change)
 
     if heartbeat or ready:
         response = Response(status=200)
@@ -703,14 +734,27 @@ def trigger_phone_dnd(mac: str):
 
         phone["last_dnd_trigger_at"] = now.isoformat()
         save_statuses(statuses)
-        dnd_in_progress.add(normalized_mac)
+        previous = phone.get("dnd")
+        if normalized_mac in awaiting_status or (
+            phone.get("last_event") == "created" and "dnd" not in phone.get("last_poll_values", {})
+        ):
+            previous = None
+        pending = PendingDnd(ip, previous)
+        dnd_in_progress[normalized_mac] = pending
 
     try:
         ok, detail, status_code = trigger_dnd_webhook(ip)
+        # The phone may report DND before the HTTPS request returns. Wait
+        # outside state_lock so the status endpoint can still receive events.
+        if ok is None and not pending.confirmed.wait(DND_CONFIRM_SECONDS):
+            return jsonify(
+                ok=False, error="dnd unconfirmed", mac=normalized_mac, ip=ip,
+                detail=f"{detail} Bitte vor dem nächsten Klick den DND-Status am Telefon prüfen.",
+            ), 502
     finally:
         with state_lock:
-            dnd_in_progress.discard(normalized_mac)
-    if not ok:
+            del dnd_in_progress[normalized_mac]
+    if ok is False:
         return (
             jsonify({
                 "ok": False,
@@ -728,6 +772,7 @@ def trigger_phone_dnd(mac: str):
             "mac": normalized_mac,
             "ip": ip,
             "webhook_status": status_code,
+            "confirmed_by": "phone" if ok is None else "https",
             "cooldown_seconds": DND_COOLDOWN_SECONDS,
         }
     )

@@ -463,6 +463,11 @@ class MonitorTest(unittest.TestCase):
                 digest = self.headers.get("Authorization", "").startswith("Digest ")
                 self.server.requests.append((self.path, digest))
                 self.server.cookies.append(self.headers.get("Cookie"))
+                if len(self.server.requests) == self.server.disconnect_at:
+                    if self.server.before_disconnect:
+                        self.server.before_disconnect()
+                    self.close_connection = True
+                    return
                 if not digest or self.path == "/locked.htm" or self.server.reject:
                     if digest and self.server.reject:
                         self.server.reject -= 1
@@ -496,6 +501,8 @@ class MonitorTest(unittest.TestCase):
             server.cookies = []
             server.reject = 0
             server.redirect = None
+            server.disconnect_at = None
+            server.before_disconnect = None
             thread = Thread(target=server.serve_forever, args=(0.05,), daemon=True)
             thread.start()
             try:
@@ -549,6 +556,90 @@ class MonitorTest(unittest.TestCase):
             self.assertEqual(status, 401)
             self.assertIn("Weiterleitung", detail)
             self.assertEqual(server.requests.count(("/command.htm?key=DND", True)), 1)
+
+    def test_dnd_action_before_https_disconnect_confirms_once(self):
+        mac = "000000000001"
+        self.save({"users": {mac: {"name": "Büro", "allow_dnd": True}}})
+        with self.https_phone() as (ip, server):
+            source = {"REMOTE_ADDR": ip}
+            self.dashboard.get(f"/status/dnd-off?mac={mac}", environ_base=source)
+            server.disconnect_at = 2
+            server.before_disconnect = lambda: self.g["app"].test_client().get(
+                f"/status/dnd-on?mac={mac}", environ_base=source)
+            result = self.dashboard.post(f"/api/phones/{mac}/dnd")
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.json["confirmed_by"], "phone")
+            self.assertIsNone(result.json["webhook_status"])
+            self.assertEqual(self.admin.get("/api/status").json[mac], "dnd")
+            self.assertEqual(self.dashboard.post(f"/api/phones/{mac}/dnd").status_code, 429)
+            self.assertEqual(server.requests, [("/command.htm?key=DND", False),
+                                               ("/command.htm?key=DND", True)])
+
+    def test_dnd_poll_after_https_disconnect_confirms_change(self):
+        mac = "000000000001"
+        path = f"/api/phones/{mac}/dnd"
+        self.save({"users": {mac: {"name": "Büro", "allow_dnd": True}}})
+        waiting = Event()
+
+        class Confirmation(Event):
+            def wait(self, timeout=None):
+                waiting.set()
+                return super().wait(timeout)
+
+        with self.https_phone() as (ip, server), patch.dict(self.g, Event=Confirmation), \
+                self.g["ThreadPoolExecutor"](1) as pool:
+            source = {"REMOTE_ADDR": ip}
+            poll = f"/status/heartbeat?mac={mac}&calls=0&dnd="
+            self.dashboard.get(poll + "on", environ_base=source)
+            server.disconnect_at = 2
+            result = pool.submit(self.g["app"].test_client().post, path)
+            self.assertTrue(waiting.wait(2))
+            self.assertEqual(self.dashboard.post(path).status_code, 429)
+            self.dashboard.get(poll + "off", environ_base=source)
+            response = result.result(timeout=3)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json["confirmed_by"], "phone")
+            self.assertEqual(self.admin.get("/api/status").json[mac], "free")
+            self.assertEqual(len(server.requests), 2)
+
+    def test_dnd_disconnect_without_matching_change_is_unconfirmed(self):
+        mac = "000000000001"
+        self.save({"users": {mac: {"name": "Büro", "allow_dnd": True}}})
+        with self.https_phone() as (ip, server), patch.dict(self.g, DND_CONFIRM_SECONDS=0):
+            source = {"REMOTE_ADDR": ip}
+            self.dashboard.get(f"/status/dnd-off?mac={mac}", environ_base=source)
+
+            def unrelated_reports():
+                client = self.g["app"].test_client()
+                client.get("/status/dnd-on?mac=000000000002", environ_base=source)
+                client.get(f"/status/dnd-on?mac={mac}", environ_base={"REMOTE_ADDR": "10.0.0.9"})
+                client.get(f"/status/heartbeat?mac={mac}", environ_base=source)
+                client.get(f"/status/heartbeat?mac={mac}&dnd=off", environ_base=source)
+
+            server.disconnect_at = 2
+            server.before_disconnect = unrelated_reports
+            response = self.dashboard.post(f"/api/phones/{mac}/dnd")
+            self.assertEqual(response.status_code, 502)
+            self.assertEqual(response.json["error"], "dnd unconfirmed")
+            self.assertIn("ohne Antwort", response.json["detail"])
+            self.assertIn("am Telefon prüfen", response.json["detail"])
+            self.assertEqual(len(server.requests), 2)
+            self.assertNotIn(mac, self.g["dnd_in_progress"])
+
+    def test_first_dnd_snapshot_after_restart_does_not_confirm_a_toggle(self):
+        mac = "000000000001"
+        self.save({"users": {mac: {"name": "Büro", "allow_dnd": True}}})
+        with self.https_phone() as (ip, server), patch.dict(self.g, DND_CONFIRM_SECONDS=0):
+            source = {"REMOTE_ADDR": ip}
+            self.dashboard.get(f"/status/dnd-off?mac={mac}", environ_base=source)
+            self.g["awaiting_status"].add(mac)
+            server.disconnect_at = 1
+            server.before_disconnect = lambda: self.g["app"].test_client().get(
+                f"/status/heartbeat?mac={mac}&dnd=on&calls=0", environ_base=source)
+            result = self.dashboard.post(f"/api/phones/{mac}/dnd")
+            self.assertEqual(result.status_code, 502)
+            self.assertEqual(result.json["error"], "dnd unconfirmed")
+            self.assertEqual(len(server.requests), 1)
 
     def test_slow_dnd_blocks_overlap_even_after_cooldown(self):
         mac = "000000000001"

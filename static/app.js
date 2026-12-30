@@ -109,10 +109,13 @@ function render(phones = latestPhones) {
           if (!response.ok) {
             const payload = await response.json().catch(() => ({}));
             const errorMessage = payload.detail || payload.error || `HTTP ${response.status}`;
-            alert(`Webhook fehlgeschlagen für ${phone.display_name}: ${errorMessage}`);
+            const title = payload.error === "dnd unconfirmed"
+              ? `DND-Umschaltung für ${phone.display_name} nicht bestätigt.`
+              : `DND-Umschaltung für ${phone.display_name} fehlgeschlagen.`;
+            alert(`${title}\n${errorMessage}`);
           }
-        } catch (error) {
-          alert(`Webhook fehlgeschlagen für ${phone.display_name}: ${String(error)}`);
+        } catch {
+          alert(`Keine Antwort vom Monitor. Bitte vor dem nächsten Klick den DND-Status für ${phone.display_name} am Telefon prüfen.`);
         }
       };
 

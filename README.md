@@ -330,7 +330,11 @@ Tippe in der Hauptansicht auf eine beliebige Stelle der freigegebenen Kachel und
 
 Der Monitor schaltet DND über HTTPS auf Port 443 an der direkt gemeldeten privaten IPv4-Adresse. Nur für diesen Aufruf akzeptiert er auch selbstsignierte, abgelaufene oder auf einen anderen Namen ausgestellte Zertifikate. Die Verbindung ist verschlüsselt, die Identität des Telefons wird dabei nicht geprüft. Nur im vertrauenswürdigen LAN oder VPN verwenden. Die Aktions- und Poll-URLs vom Telefon zum Monitor auf Port 5000 bleiben unverändert.
 
-Bei der Digest-Anmeldung fordert das Telefon mit HTTP 401 zunächst eine Anmeldung an. Lehnt es den Schaltbefehl danach mit 401 ab, wartet der Monitor eine halbe Sekunde und versucht es einmal mit einer neuen Digest-Anmeldung. Die Sitzungscookies gelten nur für diesen Klick. Bei einer erneuten Ablehnung erscheint eine Fehlermeldung. Bei einem Verbindungsabbruch, einer Zeitüberschreitung oder einer abgelehnten Folgeseite nach einer Weiterleitung wird der Befehl nicht wiederholt. Prüfe dann zuerst den DND-Status am Telefon.
+Bei der Digest-Anmeldung fordert das Telefon mit HTTP 401 zunächst eine Anmeldung an. Lehnt es den Schaltbefehl danach mit 401 ab, wartet der Monitor eine halbe Sekunde und versucht es einmal mit einer neuen Digest-Anmeldung. Die Sitzungscookies gelten nur für diesen Klick. Bei einer erneuten Ablehnung erscheint eine Fehlermeldung.
+
+**Wenn die HTTPS-Antwort ausbleibt**, kann DND bereits umgeschaltet sein. Der Monitor berücksichtigt Rückmeldungen seit dem Klick und wartet nach einem Verbindungsabbruch oder einer Zeitüberschreitung noch bis zu zwei Sekunden. Nur eine passende DND-Meldung von derselben MAC- und IP-Adresse bestätigt den Wechsel. War der vorherige Zustand unbekannt, zählt nur eine direkte Aktion „DND ein“ oder „DND aus“. Ein Poll kann den Wechsel nur bestätigen, wenn er einen geänderten DND-Wert liefert.
+
+Bei „DND-Umschaltung nicht bestätigt“ prüfe vor dem nächsten Klick den DND-Status am Telefon. Ein zweiter Klick könnte DND wieder zurückschalten. Der Monitor wiederholt den Befehl bei fehlender Antwort oder bei einer abgelehnten Folgeseite nach einer Weiterleitung nicht.
 
 Der folgende Befehl fragt nach dem Passwort und **schaltet DND um**.
 
