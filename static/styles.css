@@ -101,7 +101,7 @@ button.tile:focus-visible {
 }
 
 .tile.dialing, .tile.ringing {
-  animation: status-pulse 3.2s ease-in-out var(--pulse-delay, 0s) infinite;
+  animation: status-pulse 2s ease-in-out var(--pulse-delay, 0s) infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
