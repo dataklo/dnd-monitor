@@ -78,8 +78,24 @@ button.tile:focus-visible {
   outline-offset: 2px;
 }
 
-.tile.free, footer .free::before, .tile.dialing, footer .dialing::before {
+.tile.free, footer .free::before, footer .dialing::before {
   background: #24d959;
+}
+
+.tile.dialing {
+  background: #52f787;
+}
+
+.grid.dial-dim .tile.dialing {
+  background: #075631;
+  color: #fff;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .grid.dial-dim .tile.dialing {
+    background: #159d46;
+    color: #111;
+  }
 }
 
 .tile.busy, footer .busy::before, .tile.ringing, footer .ringing::before {
@@ -109,17 +125,9 @@ button.tile:focus-visible {
   55%, 90% { background-color: #c3900a; }
 }
 
-@keyframes dial {
-  0%, 45%, 100% { background-color: #52f787; }
-  55%, 90% { background-color: #159d46; }
-}
-
 @media (prefers-reduced-motion: no-preference) {
   .tile.ringing {
     animation: ring 1.5s linear infinite;
-  }
-  .tile.dialing {
-    animation: dial 1.5s linear infinite;
   }
 }
 
