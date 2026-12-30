@@ -4,8 +4,8 @@ Ein einfaches Dashboard, das den Telefonstatus deiner Snom-Telefone als große K
 Perfekt für Empfang, Backoffice oder ein Wand-Tablet.
 
 - 🟩 **Grün durchgehend** = frei
-- 🟩 **Grün blinkend** = Hörer abgenommen, wählt
-- 🟨 **Gelb blinkend** = eingehender Anruf
+- 🟩 **Grün pulsierend** = Hörer abgenommen, wählt
+- 🟨 **Gelb pulsierend** = eingehender Anruf
 - 🟨 **Gelb durchgehend** = im Gespräch
 - 🟦 **Blau** = dauerhafte Rufumleitung aktiv
 - 🟥 **Rot** = DND aktiv
@@ -169,7 +169,7 @@ Die IP-Adresse stammt aus der letzten Statusmeldung. Darunter zeigt die Verwaltu
 
 Bei angepasstem User-Agent kannst du die Poll-URL am Telefon optional um `&fw=$firmware_version` ergänzen (in XML `&amp;fw=$firmware_version`), sofern die Firmware diese Variable auflöst. Der Monitor akzeptiert z. B. `10.1.175.10` oder `snomD385-SIP 10.1.175.10`. Leere oder nicht ersetzte Werte überschreiben den letzten bekannten Stand nicht.
 
-Der Statuspunkt zeigt alle drei Sekunden Frei (grün), Wählt (grün blinkend), Klingelt oder Im Gespräch (gelb),
+Der Statuspunkt zeigt alle drei Sekunden Frei (grün), Wählt (grün pulsierend), Klingelt oder Im Gespräch (gelb),
 Umgeleitet (blau), DND (rot), Offline (schwarz) oder Unbekannt (grau). Je nach Bildschirmbreite erscheinen 4, 2 oder 1 Kachel pro Zeile.
 Verschieben, Platzänderungen sowie Ein- und Ausblenden speichern automatisch
 auch offene Namensänderungen. Beide Dashboards fragen alle 1,5 Sekunden neu ab.
@@ -264,9 +264,11 @@ Unter **Kacheln verwalten → Snom-Aktions-URLs zum Kopieren** findest du die Ad
 | Anruf beendet | `http://<SERVER-IP>:5000/status/disconnected?mac=$mac` |
 | Poll-URL | `http://<SERVER-IP>:5000/status/heartbeat?mac=$mac&dnd=$dnd_mode1&calls=$nr_ongoing_calls` |
 
-Trage **beide Hörer-Aktionen** ein. Beim Abnehmen ohne eingehenden oder verbundenen Anruf zeigt die Kachel „Wählt“ und wechselt alle 0,7 Sekunden zwischen Hell- und Dunkelgrün, auch bei aktivem DND. Bei reduzierter Bewegung auf dem Tablet fällt der Farbwechsel dezenter aus. Das Telefon meldet das Abheben bereits vor der ersten gewählten Ziffer. Beim Auflegen ohne Gespräch wird die Kachel wieder grün oder bei aktivem DND rot. Bleibt die Meldung zum Auflegen aus, endet „Wählt“ nach zwei Minuten. Ein Poll mit null Gesprächen beendet das Wählen nicht.
+Trage **beide Hörer-Aktionen** ein. Beim Abnehmen ohne eingehenden oder verbundenen Anruf pulsiert die Kachel sanft grün und zeigt „Wählt“, auch bei aktivem DND. Das Telefon meldet das Abheben bereits vor der ersten gewählten Ziffer. Beim Auflegen ohne Gespräch wird die Kachel wieder grün oder bei aktivem DND rot. Bleibt die Meldung zum Auflegen aus, endet „Wählt“ nach zwei Minuten. Ein Poll mit null Gesprächen beendet das Wählen nicht.
 
-Bei einem eingehenden Anruf blinkt die Kachel gelb und zeigt „Klingelt“. Sobald das Gespräch verbunden ist, leuchtet die Kachel durchgehend gelb. Beide Zustände haben Vorrang vor „Wählt“. Auch bei verpassten oder beendeten Anrufen endet das Blinken. Bei reduzierter Bewegung auf dem Tablet bleibt „Klingelt“ ohne Animation sichtbar.
+Bei einem eingehenden Anruf pulsiert die Kachel gelb und zeigt „Klingelt“. Sobald das Gespräch verbunden ist, leuchtet die Kachel durchgehend gelb. Beide Zustände haben Vorrang vor „Wählt“. Auch bei verpassten oder beendeten Anrufen endet das Pulsieren.
+
+„Wählt“ und „Klingelt“ pulsieren im gleichen Takt. Der Hintergrund wird innerhalb von 3,2 Sekunden etwas dunkler und wieder heller. Schrift und Kachelgröße bleiben unverändert. Bei reduzierter Bewegung auf dem Tablet fällt der Helligkeitsunterschied noch geringer aus.
 
 **Weiterleitung an** und **Weiterleitung aus** melden die dauerhafte Rufumleitung am jeweiligen Telefon. Ist sie aktiv, erscheint die Kachel blau mit „Umgeleitet“. Beim Wählen, Klingeln und im Gespräch sowie bei DND oder Offline bleibt die jeweilige Farbe erhalten. „Umgeleitet“ erscheint dann als zusätzlicher Hinweis. Diese Einstellung bleibt bis zur nächsten Umleitungsmeldung gespeichert. Der Poll erfasst sie nicht. War die Umleitung bereits vor der Einrichtung aktiv, erkennt der Monitor sie erst bei der nächsten Meldung vom Telefon.
 

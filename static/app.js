@@ -3,8 +3,6 @@ const warning = document.getElementById("connection-warning");
 let lastRefresh = null;
 let latestPhones = [];
 const CLICK_COOLDOWN_MS = 5000;
-const DIAL_PHASE_MS = 700;
-let dialTimer = null;
 const cooldownUntil = new Map();
 const READ_ONLY_MODE = window.DND_MONITOR_READONLY === true;
 const timestamp = new Intl.DateTimeFormat("de-DE", {
@@ -19,17 +17,6 @@ function getColumnCount() {
     return 2;
   }
   return 4;
-}
-
-// The grid survives each refresh, while the individual tiles are recreated.
-function updateDialBlink(active) {
-  if (active && dialTimer === null) {
-    dialTimer = setInterval(() => grid.classList.toggle("dial-dim"), DIAL_PHASE_MS);
-  } else if (!active && dialTimer !== null) {
-    clearInterval(dialTimer);
-    dialTimer = null;
-    grid.classList.remove("dial-dim");
-  }
 }
 
 function render(phones = latestPhones) {
@@ -53,6 +40,8 @@ function render(phones = latestPhones) {
   }
   grid.style.gridTemplateRows = rows.join(" ");
 
+  // Recreated tiles join the same pulse instead of restarting on every refresh.
+  grid.style.setProperty("--pulse-delay", `${-performance.now()}ms`);
   const focusedMac = document.activeElement?.dataset.mac;
   grid.innerHTML = "";
   for (const phone of phones) {
@@ -150,9 +139,7 @@ async function refresh() {
     render(slots);
     lastRefresh = new Date();
     warning.hidden = true;
-    updateDialBlink(payload.phones.some(phone => phone.status === "dialing"));
   } catch (error) {
-    updateDialBlink(false);
     if (warning.hidden) {
       const state = lastRefresh
         ? "Letzter Stand: " + timestamp.format(lastRefresh) + " Uhr."

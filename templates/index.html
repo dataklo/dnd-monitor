@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>DND Monitor</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css', v=9) }}" />
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css', v=10) }}" />
   </head>
   <body>
     <main>
@@ -24,6 +24,6 @@
     <script>
       window.DND_MONITOR_READONLY = {{ 'true' if read_only else 'false' }};
     </script>
-    <script src="{{ url_for('static', filename='app.js', v=9) }}"></script>
+    <script src="{{ url_for('static', filename='app.js', v=10) }}"></script>
   </body>
 </html>
