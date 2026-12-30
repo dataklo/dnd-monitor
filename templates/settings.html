@@ -26,14 +26,20 @@
       <p>Am Telefon in die gleichnamigen Felder eintragen. Das Telefon ersetzt <code>$mac</code> durch seine MAC-Adresse. Die Poll-URL ist ab Snom-Firmware 10.1.35.0 verfügbar.</p>
       <label>DND ein <input readonly data-event="dnd-on"></label>
       <label>DND aus <input readonly data-event="dnd-off"></label>
+      <label>Weiterleitung an <input readonly data-event="redirection-on"></label>
+      <label>Weiterleitung aus <input readonly data-event="redirection-off"></label>
       <label>Eingehender Anruf <input readonly data-event="incoming"></label>
+      <label>Telefon betriebsbereit <input readonly data-event="ready" data-setting="action_setup_url"></label>
+      <label>Beim Hörer abnehmen <input readonly data-event="offhook"></label>
+      <label>On-hook (Auflegen) <input readonly data-event="onhook"></label>
       <label>Verpasster Anruf <input readonly data-event="missed"></label>
       <label>Anruf verbunden <input readonly data-event="connected"></label>
       <label>Anruf beendet <input readonly data-event="disconnected"></label>
       <label>Poll-URL <input readonly data-event="heartbeat" data-setting="action_poll_url"></label>
-      <p>Modus „Relativ“ · alle 60 Sekunden · DND der ersten Identität. Unter „Letzte Poll-Meldung“ siehst du die vom Telefon gelieferten Werte.</p>
+      <p>Für „Wählt“ beide Hörer-Aktionen eintragen. So endet das grüne Blinken auch beim Auflegen ohne Gespräch.</p>
+      <p>„Telefon betriebsbereit“ meldet den Status beim Start. Für die Poll-URL „Relativ“ und 60 Sekunden einstellen. Die Kachel zeigt unter „Letzte Poll-Meldung“ die gemeldeten Werte der ersten Identität und der letzten Startmeldung.</p>
       <label for="actions-xml">XML für die Provisionierung</label>
-      <textarea id="actions-xml" readonly rows="10" wrap="off"></textarea>
+      <textarea id="actions-xml" readonly rows="15" wrap="off"></textarea>
     </details>
     <details id="phone-login">
       <summary>Telefon-Anmeldung <output id="login-state"></output></summary>
@@ -81,6 +87,7 @@
       <details class="poll">
         <summary class="poll-state"></summary>
         <div class="poll-values"></div>
+        <div class="ready-values"></div>
         <input readonly aria-label="Poll-URL zum Kopieren">
       </details>
       <button class="toggle"></button>

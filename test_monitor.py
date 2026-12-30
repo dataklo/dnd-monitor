@@ -5,10 +5,11 @@ import ssl
 import subprocess
 import tempfile
 import unittest
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
 from unittest.mock import patch
 from runpy import run_path
 
@@ -44,6 +45,120 @@ class MonitorTest(unittest.TestCase):
                 for client in (self.dashboard, self.readonly):
                     self.assertEqual(client.get("/api/phones").json["phones"][0]["status"], expected)
                 self.assertEqual(self.admin.get("/api/status").json[mac], expected)
+
+    def test_handset_events_and_call_priority(self):
+        mac = "000000000001"
+        self.save({"users": {mac: "Büro"}})
+        for event, expected in [
+            ("offhook", "dialing"), ("onhook", "free"),
+            ("incoming", "ringing"), ("offhook", "ringing"), ("missed", "free"),
+            ("offhook", "dialing"), ("incoming", "ringing"), ("connected", "busy"),
+            ("offhook", "busy"), ("onhook", "busy"), ("disconnected", "free"),
+            ("offhook", "dialing"), ("connected", "busy"), ("disconnected", "free"),
+            ("offhook", "dialing"), ("disconnected", "free"),
+            ("dnd-on", "dnd"), ("offhook", "dialing"), ("onhook", "dnd"),
+        ]:
+            with self.subTest(event=event, expected=expected):
+                result = self.dashboard.get(f"/status/{event}?mac={mac}")
+                self.assertEqual(result.status_code, 200)
+                self.assertEqual(self.admin.get("/api/status").json[mac], expected)
+                for client in (self.dashboard, self.readonly):
+                    self.assertEqual(client.get("/api/phones").json["phones"][0]["status"], expected)
+
+    def test_dialing_polls_and_missing_onhook(self):
+        mac = "000000000001"
+        now = self.g["utc_now"]()
+        with patch.dict(self.g, utc_now=lambda: now):
+            self.dashboard.get("/status/offhook?mac=" + mac)
+            now += timedelta(minutes=1)
+            self.dashboard.get("/status/heartbeat?calls=0&dnd=on&mac=" + mac)
+            self.assertEqual(self.admin.get("/api/status").json[mac], "dialing")
+            now += timedelta(minutes=1)
+            self.assertEqual(self.admin.get("/api/status").json[mac], "dnd")
+            self.dashboard.get("/status/offhook?mac=" + mac)
+            self.dashboard.get("/status/heartbeat?calls=1&mac=" + mac)
+            self.assertEqual(self.admin.get("/api/status").json[mac], "busy")
+            self.dashboard.get("/status/heartbeat?calls=0&mac=" + mac)
+            self.assertEqual(self.admin.get("/api/status").json[mac], "dnd")
+
+    def test_forwarding_persists_per_phone_alongside_other_states(self):
+        office, home = "000000000001", "000000000002"
+        self.save({"users": {office: "A", home: "A"}, "slots": [office, home]})
+        self.dashboard.get("/status/disconnected?mac=" + home)
+        now = self.g["utc_now"]()
+
+        def verify(expected, active=True):
+            for client in (self.dashboard, self.readonly):
+                phones = client.get("/api/phones").json["phones"]
+                self.assertEqual([p["status"] for p in phones], [expected, "free"])
+                self.assertEqual([p["call_forwarding"] for p in phones], [active, False])
+            details = self.admin.get("/api/status?details=1").json[office]
+            self.assertEqual(details["state"], expected)
+            self.assertEqual(details.get("call_forwarding", False), active)
+            self.assertEqual(details["web_url"], "https://192.168.11.143/")
+
+        def send(event, **args):
+            self.dashboard.get("/status/" + event, query_string={"mac": office, **args},
+                               environ_base={"REMOTE_ADDR": "192.168.11.143"})
+
+        with patch.dict(self.g, utc_now=lambda: now):
+            for event, expected in [
+                ("redirection-on", "forwarding"), ("offhook", "dialing"),
+                ("onhook", "forwarding"), ("incoming", "ringing"), ("connected", "busy"),
+                ("disconnected", "forwarding"), ("dnd-on", "dnd"), ("dnd-off", "forwarding"),
+            ]:
+                send(event)
+                verify(expected)
+            send("heartbeat", calls=0, dnd="off")
+            verify("forwarding")
+            now += timedelta(minutes=14)
+            verify("offline")
+            send("heartbeat")
+            verify("forwarding")
+            send("redirection-off")
+            verify("free", False)
+
+    def test_ready_resets_temporary_states_without_faking_a_poll(self):
+        mac = "000000000001"
+        self.save({"users": {mac: "Büro"}})
+
+        def send(event, **args):
+            result = self.dashboard.get("/status/" + event, query_string={"mac": mac, **args})
+            self.assertEqual(result.status_code, 200)
+            return self.admin.get("/api/status?details=1").json[mac]
+
+        for event in ("offhook", "incoming", "connected", "dnd-on"):
+            send(event)
+            info = send("ready", dnd="off", calls="0")
+            self.assertEqual(info["state"], "free")
+            self.assertIsNone(info["last_poll_at"])
+            self.assertEqual(info["last_ready_values"], {"dnd": False, "calls": 0})
+        self.assertEqual(send("ready", dnd="on", calls="0")["state"], "dnd")
+        self.assertEqual(send("ready", dnd="off", calls="1")["state"], "busy")
+        self.assertEqual(send("ready", dnd="$dnd_mode1", calls="0")["state"], "unknown")
+        self.assertEqual(send("heartbeat", dnd="off", calls="0")["state"], "free")
+        self.assertEqual(send("ready", dnd="off")["state"], "unknown")
+
+    def test_monitor_restart_waits_for_current_status_per_phone(self):
+        office, home = "000000000001", "000000000002"
+        self.save({"users": {office: "A", home: "A"}, "slots": [office, home]})
+        self.dashboard.get("/status/heartbeat?dnd=off&calls=0&mac=" + office)
+        self.dashboard.get("/status/incoming?mac=" + home)
+        module = run_path(str(self.g["BASE_DIR"] / "app.py"))
+        g = module["current_config"].__globals__
+        g["DEFAULT_CONFIG_FILE"] = g["CONFIG_FILE"] = self.g["CONFIG_FILE"]
+        dashboard = module["app"].test_client()
+        admin = module["admin_app"].test_client()
+        self.assertEqual(admin.get("/api/status").json, {office: "unknown", home: "unknown"})
+        for client in (dashboard, module["readonly_app"].test_client()):
+            phones = client.get("/api/phones").json["phones"]
+            self.assertEqual([p["status"] for p in phones], ["unknown", "unknown"])
+        dashboard.get("/status/heartbeat?mac=" + office)
+        self.assertEqual(admin.get("/api/status").json[office], "unknown")
+        dashboard.get("/status/heartbeat?dnd=on&calls=0&mac=" + office)
+        self.assertEqual(admin.get("/api/status").json, {office: "dnd", home: "unknown"})
+        dashboard.get("/status/heartbeat?dnd=off&calls=0&mac=" + home)
+        self.assertEqual(admin.get("/api/status").json, {office: "dnd", home: "free"})
 
     def test_first_poll_discovers_phone(self):
         mac = "000000000001"
@@ -335,9 +450,10 @@ class MonitorTest(unittest.TestCase):
             self.assertEqual(phone["status"], "dnd")
             self.assertIsNone(phone["last_reachable_at"])
 
-    @unittest.skipUnless(shutil.which("openssl"), "OpenSSL für lokales Testzertifikat erforderlich")
-    def test_https_dnd_with_self_signed_phone(self):
-        requests = []
+    @contextmanager
+    def https_phone(self):
+        if not shutil.which("openssl"):
+            self.skipTest("OpenSSL für lokales Testzertifikat erforderlich")
 
         class Phone(BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -345,10 +461,14 @@ class MonitorTest(unittest.TestCase):
 
             def do_GET(self):
                 digest = self.headers.get("Authorization", "").startswith("Digest ")
-                requests.append((self.path, digest))
-                if not digest:
+                self.server.requests.append((self.path, digest))
+                self.server.cookies.append(self.headers.get("Cookie"))
+                if not digest or self.path == "/locked.htm" or self.server.reject:
+                    if digest and self.server.reject:
+                        self.server.reject -= 1
                     self.send_response(401)
                     self.send_header("WWW-Authenticate", 'Digest realm="phone", nonce="test", qop="auth"')
+                    self.send_header("Set-Cookie", "session=phone; Path=/; Secure")
                 elif self.server.redirect:
                     self.send_response(302)
                     self.send_header("Location", self.server.redirect)
@@ -372,22 +492,96 @@ class MonitorTest(unittest.TestCase):
 
         with HTTPServer(("127.0.0.1", 0), Phone) as server:
             server.socket = context.wrap_socket(server.socket, server_side=True)
+            server.requests = []
+            server.cookies = []
+            server.reject = 0
             server.redirect = None
-            thread = Thread(target=server.serve_forever, daemon=True)
+            thread = Thread(target=server.serve_forever, args=(0.05,), daemon=True)
             thread.start()
             try:
                 with patch("socket.create_connection", local_connection), \
                         patch.dict(self.g, WEBHOOK_USER="test", WEBHOOK_PASSWORD="test"):
-                    webhook = self.g["trigger_dnd_webhook"]
-                    self.assertEqual(webhook(ip), (True, "ok", 200))
-                    self.assertEqual(requests, [("/command.htm?key=DND", False),
-                                                ("/command.htm?key=DND", True)])
-                    for target in (f"http://{ip}/", "https://192.168.11.144/"):
-                        server.redirect = target
-                        self.assertEqual(webhook(ip), (False, "http_error:302", 302))
+                    yield ip, server
             finally:
                 server.shutdown()
                 thread.join()
+
+    def test_https_dnd_with_self_signed_phone(self):
+        webhook = self.g["trigger_dnd_webhook"]
+        with self.https_phone() as (ip, server):
+            self.assertEqual(webhook(ip), (True, "ok", 200))
+            self.assertEqual(server.requests, [("/command.htm?key=DND", False),
+                                               ("/command.htm?key=DND", True)])
+            self.assertEqual(server.cookies, [None, "session=phone"])
+            for target in (f"http://{ip}/", "https://192.168.11.144/", "/command.htm?key=DND"):
+                server.redirect = target
+                self.assertEqual(webhook(ip), (False, "http_error:302", 302))
+                self.assertIsNone(server.cookies[-2])
+
+    def test_dnd_single_click_recovers_from_first_rejection(self):
+        mac = "000000000001"
+        path = f"/api/phones/{mac}/dnd"
+        self.save({"users": {mac: {"name": "Büro", "allow_dnd": True}}})
+        with self.https_phone() as (ip, server):
+            self.dashboard.get(f"/status/heartbeat?mac={mac}", environ_base={"REMOTE_ADDR": ip})
+            server.reject = 1
+            self.assertEqual(self.dashboard.post(path).status_code, 200)
+            self.assertEqual(self.dashboard.post(path).status_code, 429)
+            self.assertEqual(server.requests, [("/command.htm?key=DND", False),
+                                               ("/command.htm?key=DND", True)] * 2)
+            self.assertEqual(server.cookies, [None] + ["session=phone"] * 3)
+
+    def test_dnd_stops_after_second_rejection(self):
+        with self.https_phone() as (ip, server):
+            server.reject = 10
+            ok, detail, status = self.g["trigger_dnd_webhook"](ip)
+            self.assertFalse(ok)
+            self.assertEqual(status, 401)
+            self.assertIn("zweimal", detail)
+            self.assertEqual(len(server.requests), 4)
+            self.assertEqual(server.reject, 8)
+
+    def test_dnd_never_replays_command_after_redirect(self):
+        with self.https_phone() as (ip, server):
+            server.redirect = "/locked.htm"
+            ok, detail, status = self.g["trigger_dnd_webhook"](ip)
+            self.assertFalse(ok)
+            self.assertEqual(status, 401)
+            self.assertIn("Weiterleitung", detail)
+            self.assertEqual(server.requests.count(("/command.htm?key=DND", True)), 1)
+
+    def test_slow_dnd_blocks_overlap_even_after_cooldown(self):
+        mac = "000000000001"
+        path = f"/api/phones/{mac}/dnd"
+        self.save({"users": {mac: {"name": "Büro", "allow_dnd": True}}})
+        self.dashboard.get(f"/status/heartbeat?mac={mac}", environ_base={"REMOTE_ADDR": "10.0.0.1"})
+        started, finish = Event(), Event()
+        now = self.g["utc_now"]()
+
+        def slow_webhook(ip):
+            started.set()
+            finish.wait(3)
+            return False, "timeout", None
+
+        with patch.dict(self.g, trigger_dnd_webhook=slow_webhook, utc_now=lambda: now), \
+                self.g["ThreadPoolExecutor"](1) as pool:
+            first = pool.submit(self.g["app"].test_client().post, path)
+            try:
+                self.assertTrue(started.wait(2))
+                now += timedelta(seconds=10)
+                self.assertEqual(self.dashboard.post(path).status_code, 429)
+            finally:
+                finish.set()
+            self.assertEqual(first.result().status_code, 502)
+            self.g["trigger_dnd_webhook"] = lambda ip: (True, "ok", 200)
+            self.assertEqual(self.dashboard.post(path).status_code, 200)
+
+    def test_dnd_does_not_repeat_on_network_errors(self):
+        for error in (TimeoutError, ConnectionResetError):
+            with self.subTest(error=error), patch("socket.create_connection", side_effect=error) as connect:
+                ok, _, _ = self.g["trigger_dnd_webhook"]("10.0.0.1")
+                self.assertFalse(ok)
+                connect.assert_called_once()
 
     def test_dnd_requires_direct_lan_address_and_never_retries_http(self):
         mac, ip = "000000000001", "192.168.11.143"

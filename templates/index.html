@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>DND Monitor</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css', v=7) }}" />
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css', v=8) }}" />
   </head>
   <body>
     <main>
@@ -12,8 +12,10 @@
       <section id="grid" class="grid"></section>
       <footer aria-label="Statuslegende">
         <span class="free">Frei</span>
+        <span class="dialing">Wählt</span>
         <span class="ringing">Klingelt</span>
         <span class="busy">Im Gespräch</span>
+        <span class="forwarding">Umgeleitet</span>
         <span class="dnd">DND</span>
         <span class="offline">Nicht erreichbar</span>
         <span class="unknown">Unbekannt</span>
@@ -22,6 +24,6 @@
     <script>
       window.DND_MONITOR_READONLY = {{ 'true' if read_only else 'false' }};
     </script>
-    <script src="{{ url_for('static', filename='app.js', v=7) }}"></script>
+    <script src="{{ url_for('static', filename='app.js', v=8) }}"></script>
   </body>
 </html>

@@ -78,7 +78,7 @@ button.tile:focus-visible {
   outline-offset: 2px;
 }
 
-.tile.free, footer .free::before {
+.tile.free, footer .free::before, .tile.dialing, footer .dialing::before {
   background: #24d959;
 }
 
@@ -86,21 +86,48 @@ button.tile:focus-visible {
   background: #f4d134;
 }
 
+.tile small {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: .25rem .5rem;
+  flex-wrap: wrap;
+}
+
+.tile.forwarding, footer .forwarding::before, .forwarding-note {
+  background: #74c0ff;
+  color: #0a1a2a;
+}
+
+.tile:not(.forwarding) .forwarding-note {
+  border-radius: .4rem;
+  padding: .1rem .4rem;
+}
+
 @keyframes ring {
   0%, 45%, 100% { background-color: #ffeb52; }
   55%, 90% { background-color: #c3900a; }
+}
+
+@keyframes dial {
+  0%, 45%, 100% { background-color: #52f787; }
+  55%, 90% { background-color: #159d46; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
   .tile.ringing {
     animation: ring 1.5s linear infinite;
   }
+  .tile.dialing {
+    animation: dial 1.5s linear infinite;
+  }
 }
 
-footer .ringing::before {
+footer .ringing::before, footer .dialing::before {
   outline: 1px dashed #f4d134;
   outline-offset: 2px;
 }
+footer .dialing::before { outline-color: #24d959; }
 
 .tile time {
   color: #cbd5e1;

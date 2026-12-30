@@ -28,7 +28,7 @@ function actionURL(event, mac = "$mac") {
   const url = new URL("/status/" + event, dashboard);
   // Snom expects literal $ placeholders in both the Web UI and provisioning XML.
   url.search = "?mac=" + mac;
-  if (event === "heartbeat") url.search += "&dnd=$dnd_mode1&calls=$nr_ongoing_calls";
+  if (event === "heartbeat" || event === "ready") url.search += "&dnd=$dnd_mode1&calls=$nr_ongoing_calls";
   return url.href;
 }
 
@@ -155,8 +155,14 @@ function phoneLink(link, text, base, path, title) {
   }
 }
 
+function snapshotText(values) {
+  const dnd = values?.dnd == null ? "nicht gemeldet" : (values.dnd ? "ein" : "aus");
+  return `DND: ${dnd} · Gespräche: ${values?.calls ?? "nicht gemeldet"}`;
+}
+
 function updateDots() {
-  const labels = {free:"Frei", ringing:"Klingelt", busy:"Im Gespräch", dnd:"DND", offline:"Offline", unknown:"Unbekannt"};
+  const labels = {free:"Frei", dialing:"Wählt", ringing:"Klingelt", busy:"Im Gespräch",
+    forwarding:"Umgeleitet", dnd:"DND", offline:"Offline", unknown:"Unbekannt"};
   document.querySelectorAll("article[data-mac]").forEach(card => {
     const info = statuses[card.dataset.mac];
     const base = info?.web_url && loginActive
@@ -169,15 +175,20 @@ function updateDots() {
     card.querySelector(".poll-state").textContent = info?.last_poll_at
       ? "Letzte Poll-Meldung: " + new Date(info.last_poll_at).toLocaleString("de-DE")
       : "Warte auf erste Poll-Meldung";
-    const values = info?.last_poll_values;
-    const dnd = values?.dnd == null ? "nicht gemeldet" : (values.dnd ? "ein" : "aus");
     card.querySelector(".poll-values").textContent = info?.last_poll_at
-      ? `DND: ${dnd} · Gespräche: ${values?.calls ?? "nicht gemeldet"}`
+      ? snapshotText(info.last_poll_values) : "";
+    card.querySelector(".ready-values").textContent = info?.last_ready_at
+      ? `Startmeldung: ${new Date(info.last_ready_at).toLocaleString("de-DE")} · ${snapshotText(info.last_ready_values)}`
       : "";
     const state = info?.state || "unknown";
     const dot = card.querySelector("strong");
     dot.className = state;
     dot.textContent = labels[state];
+    if (info?.call_forwarding && state !== "forwarding") {
+      const note = document.createElement("em");
+      note.textContent = labels.forwarding;
+      dot.append(note);
+    }
   });
 }
 

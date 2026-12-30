@@ -59,11 +59,19 @@ function render(phones = latestPhones) {
 
     tile.innerHTML = '<span class="name"></span>';
     tile.firstChild.textContent = phone.display_name;
-    if (phone.status === "ringing") {
+    const activity = phone.status === "dialing" ? "Wählt" : phone.status === "ringing" ? "Klingelt" : "";
+    if (activity || phone.call_forwarding) {
       const label = document.createElement("small");
-      label.textContent = "Klingelt";
+      label.textContent = activity;
+      if (phone.call_forwarding) {
+        const forwarding = document.createElement("span");
+        forwarding.className = "forwarding-note";
+        forwarding.textContent = "Umgeleitet";
+        label.append(" ", forwarding);
+      }
       tile.append(label);
-    } else if (phone.status === "offline" && phone.last_reachable_at) {
+    }
+    if (phone.status === "offline" && phone.last_reachable_at) {
       const seen = document.createElement("time");
       seen.dateTime = phone.last_reachable_at;
       seen.textContent = "Zuletzt erreichbar: " + timestamp.format(new Date(phone.last_reachable_at)) + " Uhr";

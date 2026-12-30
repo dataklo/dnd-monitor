@@ -14,13 +14,14 @@ import json
 import os
 from datetime import datetime, timedelta, timezone
 from hmac import compare_digest
+from http.cookiejar import CookieJar
 from pathlib import Path
 from threading import Lock
 from threading import Thread
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import (
-    HTTPDigestAuthHandler, HTTPPasswordMgrWithDefaultRealm, HTTPRedirectHandler,
+    HTTPCookieProcessor, HTTPDigestAuthHandler, HTTPPasswordMgrWithDefaultRealm, HTTPRedirectHandler,
     HTTPSHandler, ProxyHandler, build_opener,
 )
 
@@ -50,11 +51,16 @@ def resolve_config_file() -> Path:
 CONFIG_FILE = resolve_config_file()
 
 state_lock = Lock()
+dnd_in_progress: set[str] = set()
 
 
 EVENT_MAP = {
     "dnd-on": {"dnd": True},
     "dnd-off": {"dnd": False},
+    "redirection-on": {"call_forwarding": True},
+    "redirection-off": {"call_forwarding": False},
+    "offhook": {},
+    "onhook": {},
     "incoming": {"ringing": True},
     "missed": {"ringing": False},
     "connected": {"connected": True, "ringing": False},
@@ -66,6 +72,7 @@ WEBHOOK_PASSWORD = "lbs2021"
 WEBHOOK_KEY = "DND"
 DND_COOLDOWN_SECONDS = 5
 POLL_TIMEOUT = timedelta(minutes=3)
+DIALING_TIMEOUT = timedelta(minutes=2)
 SHOW_LAST_SEEN_AFTER = timedelta(minutes=10)
 READONLY_USERNAME = os.getenv("READONLY_USERNAME", "")
 READONLY_PASSWORD = os.getenv("READONLY_PASSWORD", "")
@@ -94,6 +101,15 @@ def load_statuses() -> dict[str, dict]:
         return json.loads(STATUS_FILE.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, FileNotFoundError):
         return {}
+
+
+# Persisted reachability and device details survive a restart, live calls do not.
+awaiting_status = set(load_statuses())
+
+
+def reset_live_status(phone):
+    phone.update(dnd=None, connected=None, ringing=False)
+    phone.pop("dialing_since", None)
 
 
 def save_statuses(statuses: dict[str, dict]) -> None:
@@ -173,6 +189,8 @@ def current_config():
     users, slots = load_user_config()
     statuses = load_statuses()
     for mac in sorted(statuses):
+        if mac in awaiting_status:
+            reset_live_status(statuses[mac])
         if mac not in users:
             users[mac] = {"name": mac, "id": None}
     return {"users": users, "slots": slots}, statuses
@@ -267,6 +285,7 @@ def upsert_phone(statuses: dict[str, dict], mac: str) -> dict:
             "dnd": False,
             "connected": False,
             "ringing": False,
+            "call_forwarding": False,
             "last_event": "created",
             "updated_at": utc_now_iso(),
         }
@@ -321,32 +340,54 @@ class PhoneRedirectHandler(HTTPRedirectHandler):
         target = urlsplit(newurl)
         if target.scheme != "https" or target.netloc not in (req.host, req.host + ":443"):
             return None
+        if target.path == "/command.htm":
+            return None  # A redirect must not trigger a second command.
         return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+class PhoneDigestAuthHandler(HTTPDigestAuthHandler):
+    def http_error_401(self, req, fp, code, msg, headers):
+        # A first 401 is the normal Digest challenge. Do not let urllib
+        # recursively re-submit an already rejected Authorization header.
+        if req.has_header(self.auth_header):
+            return None
+        return super().http_error_401(req, fp, code, msg, headers)
 
 
 def trigger_dnd_webhook(ip: str) -> tuple[bool, str, int | None]:
     url = phone_url(ip, "command.htm") + "?" + urlencode({"key": WEBHOOK_KEY})
 
     password_mgr = HTTPPasswordMgrWithDefaultRealm()
-    password_mgr.add_password(None, url, WEBHOOK_USER, WEBHOOK_PASSWORD)
-    auth_handler = HTTPDigestAuthHandler(password_mgr)
+    password_mgr.add_password(None, phone_url(ip), WEBHOOK_USER, WEBHOOK_PASSWORD)
+    cookies = CookieJar()
     # Snom devices use self-signed certificates that may not name the LAN IP.
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
-    opener = build_opener(ProxyHandler({}), HTTPSHandler(context=context),
-                          PhoneRedirectHandler(), auth_handler)
 
-    try:
-        with opener.open(url, timeout=5) as response:
-            return True, "ok", getattr(response, "status", 200)
-    except HTTPError as exc:
-        return False, f"http_error:{exc.code}", exc.code
-    except OSError as exc:
-        reason = exc.reason if isinstance(exc, URLError) else exc
-        if isinstance(reason, ConnectionRefusedError):
-            return False, f"{ip} lehnt die HTTPS-Verbindung auf Port 443 ab.", None
-        return False, f"HTTPS-Verbindung zu {ip} fehlgeschlagen ({reason}).", None
+    for attempt in range(2):
+        opener = build_opener(ProxyHandler({}), HTTPSHandler(context=context),
+                              PhoneRedirectHandler(), HTTPCookieProcessor(cookies),
+                              PhoneDigestAuthHandler(password_mgr))
+        try:
+            with opener.open(url, timeout=5) as response:
+                return True, "ok", response.status
+        except HTTPError as exc:
+            exc.close()
+            if exc.code != 401:
+                return False, f"http_error:{exc.code}", exc.code
+            # A redirect may mean the command already took effect. Never
+            # replay a toggle because a subsequent page rejected the login.
+            if exc.geturl() != url:
+                return False, "HTTP 401 nach Weiterleitung. Bitte zuerst den DND-Status prüfen.", 401
+            if attempt:
+                return False, "Das Telefon hat die DND-Anmeldung zweimal abgelehnt (HTTP 401).", 401
+            time.sleep(0.5)
+        except OSError as exc:
+            reason = exc.reason if isinstance(exc, URLError) else exc
+            if isinstance(reason, ConnectionRefusedError):
+                return False, f"{ip} lehnt die HTTPS-Verbindung auf Port 443 ab.", None
+            return False, f"HTTPS-Verbindung zu {ip} fehlgeschlagen ({reason}).", None
 
 
 def parse_iso_datetime(value: str) -> datetime | None:
@@ -442,6 +483,7 @@ def check_phones(pool):
             elif mac not in missed_probe:
                 missed_probe.add(mac)
             elif not phone.get("offline_since"):
+                phone.pop("dialing_since", None)
                 phone["offline_since"] = stamp
                 phone["last_reachable_at"] = last_probe.get(mac, phone.get("last_reachable_at") or phone.get("updated_at"))
                 changed = True
@@ -469,7 +511,7 @@ def offline_since(phone, now):
     return None
 
 
-def tile_status(phone, offline_at):
+def tile_status(phone, offline_at, now):
     if offline_at is not None:
         return "offline"
     if not phone or not phone.get("updated_at"):
@@ -478,8 +520,15 @@ def tile_status(phone, offline_at):
         return "ringing"
     if phone.get("connected"):
         return "busy"
+    # A missed on-hook notification must not leave the tile blinking indefinitely.
+    if phone.get("dialing_since") and now < datetime.fromisoformat(phone["dialing_since"]) + DIALING_TIMEOUT:
+        return "dialing"
     if phone.get("dnd"):
         return "dnd"
+    if phone.get("dnd") is None or phone.get("connected") is None:
+        return "unknown"
+    if phone.get("call_forwarding"):
+        return "forwarding"
     # A phone first discovered by heartbeat has not necessarily reported idle.
     if phone.get("last_event") == "created":
         return "unknown"
@@ -508,13 +557,14 @@ def build_phone_payload():
                 "dnd": bool(phone.get("dnd", False)),
                 "connected": bool(phone.get("connected", False)),
                 "ringing": bool(phone.get("ringing", False)),
+                "call_forwarding": bool(phone.get("call_forwarding", False)),
                 "last_event": phone.get("last_event", "config-only"),
                 "updated_at": phone.get("updated_at"),
                 **public_phone_state(phone),
                 "allow_dnd": user_config[mac].get("allow_dnd", False),
                 "position": position,
                 "display_name": get_display_name(mac, user_config),
-                "status": tile_status(phone, offline_at),
+                "status": tile_status(phone, offline_at, now),
                 "last_reachable_at": phone.get("last_reachable_at") if show_last_seen else None,
             }
         )
@@ -529,7 +579,7 @@ def phones_response():
     return response
 
 
-def apply_poll(phone, args, stamp):
+def apply_snapshot(phone, args, stamp, *, ready=False):
     """Only apply concrete values. Some firmware leaves URL variables unexpanded."""
     values = {}
     dnd = args.getlist("dnd")
@@ -542,10 +592,15 @@ def apply_poll(phone, args, stamp):
     if len(calls) == 1 and re.fullmatch(r"[0-9]{1,3}", calls[0]):
         values["calls"] = int(calls[0])
         phone["connected"] = values["calls"] > 0
-        # A ringing call may have zero connected lines.
+        # Ringing and dialing can both have zero connected lines.
         if phone["connected"]:
             phone["ringing"] = False
+            phone.pop("dialing_since", None)
 
+    if ready:
+        phone.update(last_event="ready", updated_at=stamp, last_ready_at=stamp,
+                     last_ready_values=values)
+        return
     phone["last_poll_at"] = stamp
     phone["last_poll_values"] = values
     if phone.get("last_event") == "created" and "dnd" in values and "calls" in values:
@@ -555,7 +610,8 @@ def apply_poll(phone, args, stamp):
 
 def update_status(event: str):
     heartbeat = event == "heartbeat"
-    change = {} if heartbeat else EVENT_MAP.get(event)
+    ready = event == "ready"
+    change = {} if heartbeat or ready else EVENT_MAP.get(event)
     if change is None:
         return jsonify({"ok": False, "error": "unknown event"}), 404
 
@@ -573,15 +629,21 @@ def update_status(event: str):
         ensure_user(mac, user_config, slots)
         statuses = load_statuses()
         phone = upsert_phone(statuses, mac)
+        if ready or mac in awaiting_status:
+            reset_live_status(phone)
         if firmware:
             phone["firmware_version"] = firmware
         clear_probe_state(mac, phone)
         stamp = utc_now_iso()
         phone["last_reachable_at"] = stamp
-        if heartbeat:
-            apply_poll(phone, request.args, stamp)
+        if heartbeat or ready:
+            apply_snapshot(phone, request.args, stamp, ready=ready)
         else:
             phone.update(change)
+            if event == "offhook" and not phone.get("ringing") and not phone.get("connected"):
+                phone["dialing_since"] = stamp
+            elif event in ("onhook", "incoming", "missed", "connected", "disconnected"):
+                phone.pop("dialing_since", None)
             phone["last_event"] = event
             phone["updated_at"] = stamp
 
@@ -591,8 +653,9 @@ def update_status(event: str):
             phone["ip"] = incoming_ip
 
         save_statuses(statuses)
+        awaiting_status.discard(mac)
 
-    if heartbeat:
+    if heartbeat or ready:
         response = Response(status=200)
         response.cache_control.no_store = True
         return response
@@ -619,7 +682,10 @@ def trigger_phone_dnd(mac: str):
         if not ip:
             return jsonify(ok=False, error="Keine direkt gemeldete private IPv4-Adresse für dieses Telefon."), 400
 
-        now = datetime.now(timezone.utc)
+        if normalized_mac in dnd_in_progress:
+            return jsonify(ok=False, error="Für dieses Telefon läuft bereits ein DND-Aufruf."), 429
+
+        now = utc_now()
         in_cooldown, remaining_seconds = is_in_cooldown(phone, now)
         if in_cooldown:
             return (
@@ -637,8 +703,13 @@ def trigger_phone_dnd(mac: str):
 
         phone["last_dnd_trigger_at"] = now.isoformat()
         save_statuses(statuses)
+        dnd_in_progress.add(normalized_mac)
 
-    ok, detail, status_code = trigger_dnd_webhook(ip)
+    try:
+        ok, detail, status_code = trigger_dnd_webhook(ip)
+    finally:
+        with state_lock:
+            dnd_in_progress.discard(normalized_mac)
     if not ok:
         return (
             jsonify({
@@ -905,17 +976,22 @@ def create_admin_app() -> Flask:
         result = {}
         for mac in config["users"]:
             phone = statuses.get(mac, {})
-            state = tile_status(phone, offline_since(phone, now))
+            state = tile_status(phone, offline_since(phone, now), now)
             if details:
                 result[mac] = {"state": state, "ip": phone.get("ip"),
                                "last_poll_at": phone.get("last_poll_at")}
                 ip = probe_target(phone)
                 if ip:
                     result[mac]["web_url"] = phone_url(ip)
+                if phone.get("call_forwarding"):
+                    result[mac]["call_forwarding"] = True
                 if phone.get("firmware_version"):
                     result[mac]["firmware_version"] = phone["firmware_version"]
                 if phone.get("last_poll_at"):
                     result[mac]["last_poll_values"] = phone.get("last_poll_values", {})
+                if phone.get("last_ready_at"):
+                    result[mac]["last_ready_at"] = phone["last_ready_at"]
+                    result[mac]["last_ready_values"] = phone["last_ready_values"]
             else:
                 result[mac] = state
         return jsonify(result)

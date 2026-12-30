@@ -3,9 +3,11 @@
 Ein einfaches Dashboard, das den Telefonstatus deiner Snom-Telefone als große Kacheln im Browser anzeigt.
 Perfekt für Empfang, Backoffice oder ein Wand-Tablet.
 
-- 🟩 **Grün** = frei
+- 🟩 **Grün durchgehend** = frei
+- 🟩 **Grün blinkend** = Hörer abgenommen, wählt
 - 🟨 **Gelb blinkend** = eingehender Anruf
 - 🟨 **Gelb durchgehend** = im Gespräch
+- 🟦 **Blau** = dauerhafte Rufumleitung aktiv
 - 🟥 **Rot** = DND aktiv
 - ⬛ **Schwarz mit Rand** = nicht erreichbar
 - **Grau** = Status unbekannt
@@ -167,8 +169,8 @@ Die IP-Adresse stammt aus der letzten Statusmeldung. Darunter zeigt die Verwaltu
 
 Bei angepasstem User-Agent kannst du die Poll-URL am Telefon optional um `&fw=$firmware_version` ergänzen (in XML `&amp;fw=$firmware_version`), sofern die Firmware diese Variable auflöst. Der Monitor akzeptiert z. B. `10.1.175.10` oder `snomD385-SIP 10.1.175.10`. Leere oder nicht ersetzte Werte überschreiben den letzten bekannten Stand nicht.
 
-Der Statuspunkt zeigt alle drei Sekunden Frei (grün), Klingelt oder Im Gespräch (gelb),
-DND (rot), Offline (schwarz) oder Unbekannt (grau). Je nach Bildschirmbreite erscheinen 4, 2 oder 1 Kachel pro Zeile.
+Der Statuspunkt zeigt alle drei Sekunden Frei (grün), Wählt (grün blinkend), Klingelt oder Im Gespräch (gelb),
+Umgeleitet (blau), DND (rot), Offline (schwarz) oder Unbekannt (grau). Je nach Bildschirmbreite erscheinen 4, 2 oder 1 Kachel pro Zeile.
 Verschieben, Platzänderungen sowie Ein- und Ausblenden speichern automatisch
 auch offene Namensänderungen. Beide Dashboards fragen alle 1,5 Sekunden neu ab.
 Für reine Namensänderungen und Importvorschauen **Speichern** wählen.
@@ -249,13 +251,24 @@ Unter **Kacheln verwalten → Snom-Aktions-URLs zum Kopieren** findest du die Ad
 
 | Feld am Telefon | URL |
 | --- | --- |
+| DND ein | `http://<SERVER-IP>:5000/status/dnd-on?mac=$mac` |
+| DND aus | `http://<SERVER-IP>:5000/status/dnd-off?mac=$mac` |
+| Weiterleitung an | `http://<SERVER-IP>:5000/status/redirection-on?mac=$mac` |
+| Weiterleitung aus | `http://<SERVER-IP>:5000/status/redirection-off?mac=$mac` |
 | Eingehender Anruf | `http://<SERVER-IP>:5000/status/incoming?mac=$mac` |
+| Telefon betriebsbereit | `http://<SERVER-IP>:5000/status/ready?mac=$mac&dnd=$dnd_mode1&calls=$nr_ongoing_calls` |
+| Beim Hörer abnehmen | `http://<SERVER-IP>:5000/status/offhook?mac=$mac` |
+| On-hook (Auflegen) | `http://<SERVER-IP>:5000/status/onhook?mac=$mac` |
 | Verpasster Anruf | `http://<SERVER-IP>:5000/status/missed?mac=$mac` |
 | Anruf verbunden | `http://<SERVER-IP>:5000/status/connected?mac=$mac` |
 | Anruf beendet | `http://<SERVER-IP>:5000/status/disconnected?mac=$mac` |
 | Poll-URL | `http://<SERVER-IP>:5000/status/heartbeat?mac=$mac&dnd=$dnd_mode1&calls=$nr_ongoing_calls` |
 
-Bei einem eingehenden Anruf blinkt die gelbe Kachel und zeigt „Klingelt“. Bei reduzierter Bewegung auf dem Tablet bleibt der Text ohne Animation sichtbar. Sobald das Gespräch verbunden ist, leuchtet die Kachel durchgehend gelb. Auch bei verpassten oder beendeten Anrufen endet das Blinken.
+Trage **beide Hörer-Aktionen** ein. Beim Abnehmen ohne eingehenden oder verbundenen Anruf blinkt die Kachel grün und zeigt „Wählt“. Das Telefon meldet das Abheben bereits vor der ersten gewählten Ziffer. Beim Auflegen ohne Gespräch wird die Kachel wieder grün oder bei aktivem DND rot. Bleibt die Meldung zum Auflegen aus, endet „Wählt“ nach zwei Minuten. Ein Poll mit null Gesprächen beendet das Wählen nicht.
+
+Bei einem eingehenden Anruf blinkt die Kachel gelb und zeigt „Klingelt“. Sobald das Gespräch verbunden ist, leuchtet die Kachel durchgehend gelb. Beide Zustände haben Vorrang vor „Wählt“. Auch bei verpassten oder beendeten Anrufen endet das Blinken. Bei reduzierter Bewegung auf dem Tablet bleibt der jeweilige Text ohne Animation sichtbar.
+
+**Weiterleitung an** und **Weiterleitung aus** melden die dauerhafte Rufumleitung am jeweiligen Telefon. Ist sie aktiv, erscheint die Kachel blau mit „Umgeleitet“. Beim Wählen, Klingeln und im Gespräch sowie bei DND oder Offline bleibt die jeweilige Farbe erhalten. „Umgeleitet“ erscheint dann als zusätzlicher Hinweis. Diese Einstellung bleibt bis zur nächsten Umleitungsmeldung gespeichert. Der Poll erfasst sie nicht. War die Umleitung bereits vor der Einrichtung aktiv, erkennt der Monitor sie erst bei der nächsten Meldung vom Telefon.
 
 ### XML für die Provisionierung
 
@@ -265,7 +278,12 @@ Kopiere den Block unter **Kacheln verwalten → Snom-Aktions-URLs zum Kopieren �
 <!-- Aktions-URL -->
 <action_dnd_on_url perm="R">http://dnd-monitor.example:5000/status/dnd-on?mac=$mac</action_dnd_on_url>
 <action_dnd_off_url perm="R">http://dnd-monitor.example:5000/status/dnd-off?mac=$mac</action_dnd_off_url>
+<action_redirection_on_url perm="R">http://dnd-monitor.example:5000/status/redirection-on?mac=$mac</action_redirection_on_url>
+<action_redirection_off_url perm="R">http://dnd-monitor.example:5000/status/redirection-off?mac=$mac</action_redirection_off_url>
 <action_incoming_url perm="R">http://dnd-monitor.example:5000/status/incoming?mac=$mac</action_incoming_url>
+<action_setup_url perm="R">http://dnd-monitor.example:5000/status/ready?mac=$mac&amp;dnd=$dnd_mode1&amp;calls=$nr_ongoing_calls</action_setup_url>
+<action_offhook_url perm="R">http://dnd-monitor.example:5000/status/offhook?mac=$mac</action_offhook_url>
+<action_onhook_url perm="R">http://dnd-monitor.example:5000/status/onhook?mac=$mac</action_onhook_url>
 <action_missed_url perm="R">http://dnd-monitor.example:5000/status/missed?mac=$mac</action_missed_url>
 <action_connected_url perm="R">http://dnd-monitor.example:5000/status/connected?mac=$mac</action_connected_url>
 <action_disconnected_url perm="R">http://dnd-monitor.example:5000/status/disconnected?mac=$mac</action_disconnected_url>
@@ -278,7 +296,13 @@ Der [relative Modus](https://service.snom.com/spaces/wiki/pages/234342064/action
 
 ### Status pro Telefon abgleichen
 
-Bei gemeinsamer Rufnummer bleibt jede MAC-Adresse eine eigene Kachel. Die Poll-URL fragt nach dem lokalen DND-Zustand der ersten Identität (`$dnd_mode1`) und der Zahl laufender Gespräche (`$nr_ongoing_calls`). Die normalen Aktions-URLs melden Änderungen weiterhin sofort. In XML steht zwischen den Parametern `&amp;`, im Eingabefeld des Telefons ein einfaches `&`.
+Bei gemeinsamer Rufnummer bleibt jede MAC-Adresse eine eigene Kachel. Die Start- und Poll-URLs übermitteln den lokalen DND-Zustand der ersten Identität (`$dnd_mode1`) und die Zahl laufender Gespräche (`$nr_ongoing_calls`). Die normalen Aktions-URLs melden Änderungen weiterhin sofort. In XML steht zwischen den Parametern `&amp;`, im Eingabefeld des Telefons ein einfaches `&`.
+
+- **Telefon neu gestartet** – „Telefon betriebsbereit“ verwirft den bisherigen Gesprächs-, Klingel-, Wahl- und DND-Zustand und übernimmt die frisch gemeldeten Werte. Die Startmeldung ersetzt keine regelmäßige Poll-Meldung.
+- **Monitor neu gestartet** – Gespeicherte Live-Zustände bleiben bis zur neuen Meldung grau. Als offline erkannte Geräte bleiben schwarz. Für Grün müssen DND und Gesprächsstatus neu bestätigt sein. Ein reines Lebenszeichen oder ein erreichbarer HTTPS-Port genügt dafür nicht.
+- **Tablet neu gestartet** – Nach dem Laden ruft die Anzeige sofort den Serverstand ab, danach alle 1,5 Sekunden. Fällt die Verbindung aus, zeigt eine Warnung den letzten erfolgreichen Abruf.
+
+Unter **Letzte Poll-Meldung** kannst du die Werte der letzten Start- und Poll-Meldung vergleichen. Bleiben DND oder Gespräche nach dem Start unbekannt, prüfe die Poll-URL am Telefon. Bei einem regulären Intervall von 60 Sekunden sollte der nächste erfolgreiche Poll fehlende Werte ergänzen. Klingeln, Hörerstatus und Rufumleitung kommen über eigene Aktionen.
 
 Teste die neue Poll-URL zunächst an einem Gerät. [Snom dokumentiert die Variablen](https://github.com/Snomio/Documentation/blob/master/docs/xml_minibrowser/triggering.md#runtime-variables), weist aber auf Unterschiede je nach Ereignis hin. Klappe in der Verwaltung **Letzte Poll-Meldung** auf. Prüfe bei ein- und ausgeschaltetem DND sowie während eines längeren Gesprächs, ob die angezeigten Werte nach dem nächsten Poll stimmen. Bei einer anderen lokalen Identität die Ziffer in `$dnd_mode1` anpassen.
 
@@ -304,7 +328,9 @@ Tippe in der Hauptansicht auf eine beliebige Stelle der freigegebenen Kachel und
 
 Der Monitor schaltet DND über HTTPS auf Port 443 an der direkt gemeldeten privaten IPv4-Adresse. Nur für diesen Aufruf akzeptiert er auch selbstsignierte, abgelaufene oder auf einen anderen Namen ausgestellte Zertifikate. Die Verbindung ist verschlüsselt, die Identität des Telefons wird dabei nicht geprüft. Nur im vertrauenswürdigen LAN oder VPN verwenden. Die Aktions- und Poll-URLs vom Telefon zum Monitor auf Port 5000 bleiben unverändert.
 
-Der folgende Befehl entspricht dem Aufruf des Monitors. Er fragt nach dem Passwort und **schaltet DND um**.
+Bei der Digest-Anmeldung fordert das Telefon mit HTTP 401 zunächst eine Anmeldung an. Lehnt es den Schaltbefehl danach mit 401 ab, wartet der Monitor eine halbe Sekunde und versucht es einmal mit einer neuen Digest-Anmeldung. Die Sitzungscookies gelten nur für diesen Klick. Bei einer erneuten Ablehnung erscheint eine Fehlermeldung. Bei einem Verbindungsabbruch, einer Zeitüberschreitung oder einer abgelehnten Folgeseite nach einer Weiterleitung wird der Befehl nicht wiederholt. Prüfe dann zuerst den DND-Status am Telefon.
+
+Der folgende Befehl fragt nach dem Passwort und **schaltet DND um**.
 
 ```bash
 curl --insecure --digest -u root "https://<telefon-ip>/command.htm?key=DND"
@@ -313,7 +339,7 @@ curl --insecure --digest -u root "https://<telefon-ip>/command.htm?key=DND"
 Schutzmechanismen:
 
 - Sicherheitsabfrage vor dem Auslösen
-- Cooldown (5 Sekunden) pro Telefon gegen Doppelklicks
+- Pro Telefon ist nur ein Schaltvorgang gleichzeitig möglich. Zwischen zwei Klicks liegen mindestens fünf Sekunden.
 
 ---
 

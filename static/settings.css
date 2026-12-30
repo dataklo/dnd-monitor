@@ -23,8 +23,9 @@ article input { box-sizing:border-box; width:100%; margin-top:12px; background:#
 .editing article { cursor:pointer; }
 .editing article:hover { border-color:#405068; }
 article > b { display:block; font-size:1.12rem; overflow-wrap:anywhere; }
-article > small { display:block; margin-top:.4rem; }
+article > small { display:block; clear:right; margin-top:.4rem; }
 article > strong { margin-left:.4rem; }
+article > strong em { display:block; color:#74c0ff; font-style:normal; text-align:right; }
 body:not(.editing) .empty { color:#b5c3d6; }
 body:not(.editing) .heading { font-size:1.25rem; font-weight:600; overflow-wrap:anywhere; }
 #edit[aria-pressed=true] { border-color:#80e6ca; color:#80e6ca; }
@@ -38,8 +39,13 @@ article.selected { border-color:#80e6ca; background:#153936; }
 .toggle { margin-top:10px; padding:6px 10px; font-size:14px; display:block; }
 strong { font-size:13px; font-weight:500; float:right; margin-top:6px; }
 strong::before { content:""; display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:6px; background:#98a3b5; }
-.free::before { background:#24d959; }
+.free::before,.dialing::before { background:#24d959; }
+@keyframes dial { 50% { opacity:.3; } }
+@media (prefers-reduced-motion: no-preference) {
+  strong.dialing::before { animation:dial 1.5s linear infinite; }
+}
 .busy::before { background:#f4d134; }
+.forwarding::before { background:#74c0ff; }
 .dnd::before { background:#ff545a; }
 article.target { border-color:#80e6ca; }
 #update:disabled { background:#39404b; color:#c6cbd3; border-color:#505764; opacity:1; cursor:not-allowed; }
