@@ -1,9 +1,14 @@
 import time
 import shutil
+import socket
+import ssl
+import subprocess
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from threading import Thread
 from unittest.mock import patch
 from runpy import run_path
 
@@ -83,7 +88,7 @@ class MonitorTest(unittest.TestCase):
         path = "/status/heartbeat?mac=" + mac
         for ip in ("192.168.11.143", "10.0.2.34", "172.20.1.82"):
             self.dashboard.get(path, environ_base={"REMOTE_ADDR": ip})
-            self.assertEqual(link(), f"http://{ip}/")
+            self.assertEqual(link(), f"https://{ip}/")
         for client in (self.dashboard, self.readonly):
             self.assertNotIn("web_url", client.get("/api/phones").json["phones"][0])
         for ip in ("127.0.0.1", "169.254.169.254", "203.0.113.1", "192.168.1.2@example.org"):
@@ -99,7 +104,7 @@ class MonitorTest(unittest.TestCase):
         path = f"{login}/{mac}/{ip}/"
         credentials = {"username": "test@example", "password": "special:@/?#%ä"}
         headers = {"X-DND-Login": "manage"}
-        self.assertEqual(self.admin.get(path).location, f"http://{ip}/")
+        self.assertEqual(self.admin.get(path).location, f"https://{ip}/")
         self.assertEqual(self.admin.put(login, json=credentials).status_code, 403)
         for invalid in ("", "a\nb", 3, "a" * 513):
             data = {**credentials, "password": invalid}
@@ -113,7 +118,7 @@ class MonitorTest(unittest.TestCase):
             result = self.admin.get(path + page)
             self.assertEqual(result.status_code, 302)
             self.assertEqual(result.location,
-                             f"http://test%40example:special%3A%40%2F%3F%23%25%C3%A4@{ip}/{page}")
+                             f"https://test%40example:special%3A%40%2F%3F%23%25%C3%A4@{ip}/{page}")
             self.assertEqual(result.data, b"")
             self.assertTrue(result.cache_control.no_store)
             self.assertEqual(result.headers["Referrer-Policy"], "no-referrer")
@@ -141,21 +146,21 @@ class MonitorTest(unittest.TestCase):
         self.admin.put(login, json=credentials, headers=headers)
         other = self.g["create_admin_app"]().test_client()
         self.assertEqual(other.get(login).json, {"active": False, "configured": True})
-        self.assertEqual(other.get(path).location, "http://10.0.0.7/")
+        self.assertEqual(other.get(path).location, "https://10.0.0.7/")
         self.assertEqual(other.delete(login, headers=headers).status_code, 403)
         different = {**credentials, "password": "new password"}
         self.assertEqual(other.put(login, json=different, headers=headers).status_code, 403)
         self.assertTrue(other.put(login, json=credentials, headers=headers).json["active"])
-        self.assertEqual(other.get(path).location, "http://test:test%20password@10.0.0.7/")
+        self.assertEqual(other.get(path).location, "https://test:test%20password@10.0.0.7/")
         self.assertTrue(self.admin.put(login, json=different, headers=headers).json["active"])
         self.assertFalse(other.get(login).json["active"])
-        self.assertEqual(other.get(path).location, "http://10.0.0.7/")
+        self.assertEqual(other.get(path).location, "https://10.0.0.7/")
         self.assertFalse(self.admin.post(login, headers=headers).json["active"])
         self.assertFalse(self.admin.get(login).json["active"])
         self.assertTrue(other.put(login, json=different, headers=headers).json["active"])
         self.assertFalse(other.delete(login, headers=headers).json["configured"])
         self.assertFalse(self.g["PHONE_LOGIN_FILE"].exists())
-        self.assertEqual(other.get(path).location, "http://10.0.0.7/")
+        self.assertEqual(other.get(path).location, "https://10.0.0.7/")
 
     def test_firmware_updates_and_invalid_reports(self):
         mac = "000000000001"
@@ -330,6 +335,78 @@ class MonitorTest(unittest.TestCase):
             self.assertEqual(phone["status"], "dnd")
             self.assertIsNone(phone["last_reachable_at"])
 
+    @unittest.skipUnless(shutil.which("openssl"), "OpenSSL für lokales Testzertifikat erforderlich")
+    def test_https_dnd_with_self_signed_phone(self):
+        requests = []
+
+        class Phone(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                digest = self.headers.get("Authorization", "").startswith("Digest ")
+                requests.append((self.path, digest))
+                if not digest:
+                    self.send_response(401)
+                    self.send_header("WWW-Authenticate", 'Digest realm="phone", nonce="test", qop="auth"')
+                elif self.server.redirect:
+                    self.send_response(302)
+                    self.send_header("Location", self.server.redirect)
+                else:
+                    self.send_response(200)
+                self.end_headers()
+
+        root = self.g["DATA_DIR"]
+        cert, key = root / "test.pem", root / "test.key"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                        "-subj", "/CN=phone.invalid", "-keyout", key, "-out", cert],
+                       capture_output=True, check=True)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+        ip = "192.168.11.143"
+        connect = socket.create_connection
+
+        def local_connection(address, *args, **kwargs):
+            self.assertEqual(address, (ip, 443))
+            return connect(server.server_address, *args, **kwargs)
+
+        with HTTPServer(("127.0.0.1", 0), Phone) as server:
+            server.socket = context.wrap_socket(server.socket, server_side=True)
+            server.redirect = None
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with patch("socket.create_connection", local_connection), \
+                        patch.dict(self.g, WEBHOOK_USER="test", WEBHOOK_PASSWORD="test"):
+                    webhook = self.g["trigger_dnd_webhook"]
+                    self.assertEqual(webhook(ip), (True, "ok", 200))
+                    self.assertEqual(requests, [("/command.htm?key=DND", False),
+                                                ("/command.htm?key=DND", True)])
+                    for target in (f"http://{ip}/", "https://192.168.11.144/"):
+                        server.redirect = target
+                        self.assertEqual(webhook(ip), (False, "http_error:302", 302))
+            finally:
+                server.shutdown()
+                thread.join()
+
+    def test_dnd_requires_direct_lan_address_and_never_retries_http(self):
+        mac, ip = "000000000001", "192.168.11.143"
+        self.save({"users": {mac: {"name": "Büro", "allow_dnd": True}}})
+        path = f"/api/phones/{mac}/dnd"
+        event = f"/status/heartbeat?mac={mac}"
+        with patch("socket.create_connection", side_effect=ConnectionRefusedError) as connect:
+            self.dashboard.get(event, headers={"X-Forwarded-For": ip})
+            self.assertEqual(self.dashboard.post(path).status_code, 400)
+            self.dashboard.get(event, environ_base={"REMOTE_ADDR": "203.0.113.5"})
+            self.assertEqual(self.dashboard.post(path).status_code, 400)
+            connect.assert_not_called()
+            self.dashboard.get(event, environ_base={"REMOTE_ADDR": ip})
+            response = self.dashboard.post(path)
+            self.assertEqual(response.status_code, 502)
+            self.assertIn("Port 443", response.json["detail"])
+            self.assertEqual(connect.call_count, 1)
+            self.assertEqual(connect.call_args.args[0], (ip, 443))
+
     def test_permissions_and_headings(self):
         mac = "000000000001"
         path = f"/api/phones/{mac}/dnd"
@@ -337,7 +414,7 @@ class MonitorTest(unittest.TestCase):
                            environ_base={"REMOTE_ADDR": "192.168.1.5"})
         details = self.admin.get("/api/status?details=1").json[mac]
         self.assertEqual(details, {"ip": "192.168.1.5", "state": "free", "last_poll_at": None,
-                                   "web_url": "http://192.168.1.5/"})
+                                   "web_url": "https://192.168.1.5/"})
         config = self.admin.get("/api/config").json
         config["slots"] = [{"heading": "Büro"}, mac, {"heading": "Homeoffice"}, None]
         with patch.dict(self.g, trigger_dnd_webhook=lambda ip: (True, "ok", 200)):
@@ -381,7 +458,7 @@ class MonitorTest(unittest.TestCase):
             connect.side_effect = None
             self.g["check_phones"](pool)
             self.assertEqual(status(), "dnd")
-            connect.assert_called_with(("192.168.1.5", 80), timeout=2)
+            connect.assert_called_with(("192.168.1.5", 443), timeout=2)
             self.dashboard.get(event, headers={"X-Forwarded-For": "10.1.2.3"})
             connect.reset_mock()
             self.g["check_phones"](pool)

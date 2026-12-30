@@ -184,15 +184,15 @@ vertrauenswürdige Geräte. Auf den Ports 5000 und 5001 ist die Verwaltung gespe
 
 ### Telefon und Firmware-Seite öffnen
 
-Ein Klick auf die **IP-Adresse** öffnet die Telefonoberfläche in einem neuen Tab. **Firmware** öffnet die Update-Seite desselben Telefons, z. B. `http://192.168.11.143/update.htm`. Dabei startet kein Update. Beide Links funktionieren auch beim Bearbeiten und bei ausgeblendeten Telefonen. Sie erscheinen nur bei direkt gemeldeten privaten IPv4-Adressen im LAN oder VPN. Der Browser muss das Telefon erreichen können.
+Ein Klick auf die **IP-Adresse** öffnet die Telefonoberfläche in einem neuen Tab. **Firmware** öffnet die Update-Seite desselben Telefons, z. B. `https://192.168.11.143/update.htm`. Dabei startet kein Update. Beide Links funktionieren auch beim Bearbeiten und bei ausgeblendeten Telefonen. Sie erscheinen nur bei direkt gemeldeten privaten IPv4-Adressen im LAN oder VPN. Der Browser muss das Telefon auf Port 443 erreichen können und prüft das Zertifikat selbst. Bei einer Warnung das Zertifikat am Gerät prüfen und gegebenenfalls im Browser als vertrauenswürdig hinterlegen.
 
-Für den gemeinsamen Webzugang aller Telefone öffnest du **Telefon-Anmeldung**, trägst Benutzername und Passwort ein und wählst **Anmeldung speichern**. Der Monitor ergänzt die Daten erst beim Öffnen, z. B. `http://benutzer:passwort@192.168.11.143/update.htm`. Sonderzeichen werden automatisch kodiert. Je nach Browser und Telefon kann trotzdem ein Anmeldedialog erscheinen. Die DND-Schaltung bleibt unverändert.
+Für den gemeinsamen Webzugang aller Telefone öffnest du **Telefon-Anmeldung**, trägst Benutzername und Passwort ein und wählst **Anmeldung speichern**. Der Monitor ergänzt die Daten erst beim Öffnen, z. B. `https://benutzer:passwort@192.168.11.143/update.htm`. Sonderzeichen werden automatisch kodiert. Je nach Browser und Telefon kann trotzdem ein Anmeldedialog erscheinen. Die DND-Schaltung verwendet weiterhin ihre eigenen Zugangsdaten.
 
 Die erste Einrichtung schaltet diesen Browser frei. In einem weiteren Browser einmal dieselben Daten eingeben und **Browser freischalten** wählen. Die Freigabe gilt per Cookie für maximal ein Jahr. **Diesen Browser abmelden** entfernt das Cookie. **Zugangsdaten ändern** widerruft die anderen Freigaben. **Anmeldung für alle löschen** entfernt die gespeicherten Daten. Bereits im Browser gespeicherte Telefonanmeldungen können bis zum Beenden des Browsers aktiv bleiben.
 
 #### Sicherheit
 
-Die Zugangsdaten stehen auf dem Server im Klartext in `/opt/dnd-monitor/data/phone-login.json` mit Dateirechten `0600`. Sie gehören weder zur exportierten Konfiguration noch zum Git-Repository. HTTP ist unverschlüsselt. Die Ziel-URL kann samt Passwort im Browser, im Verlauf oder in Protokollen sichtbar sein. Zugriff auf den Monitor, die Statusmeldungen und die Telefone auf vertrauenswürdige Geräte im LAN oder VPN beschränken. Die IP-Adresse vor dem Öffnen prüfen.
+Die Zugangsdaten stehen auf dem Server im Klartext in `/opt/dnd-monitor/data/phone-login.json` mit Dateirechten `0600`. Sie gehören weder zur exportierten Konfiguration noch zum Git-Repository. Die Verwaltung auf Port 80 überträgt die Zugangsdaten und die Weiterleitung zum Telefon weiterhin über unverschlüsseltes HTTP. Die Ziel-URL kann samt Passwort im Browser, im Verlauf oder in Protokollen sichtbar sein. Zugriff auf den Monitor, die Statusmeldungen und die Telefone auf vertrauenswürdige Geräte im LAN oder VPN beschränken. Die IP-Adresse vor dem Öffnen prüfen.
 
 ### Konfiguration von Hand bearbeiten
 
@@ -288,7 +288,7 @@ Der Monitor wertet DND (`on`/`off` oder `1`/`0`) und Gesprächszahl separat aus.
 
 **Polling ist für alle Telefone aktiv.** Die erste gültige Poll-Meldung kann ein neues Telefon anlegen. Es erscheint unter **Ausgeblendet** und hat keine DND-Freigabe. Alte Konfigurationen und Importe mit `use_poll` funktionieren weiterhin. Der Monitor ignoriert diesen Schalter und lässt ihn beim nächsten Speichern weg.
 
-- **Bis zur ersten Poll-Meldung** prüft der Monitor direkt gemeldete private IPv4-Adressen (RFC 1918) über TCP-Port 80. Die Prüfung wartet höchstens zwei Sekunden und pausiert 20 Sekunden zwischen den Runden. Nach zwei Fehlversuchen wird die Kachel schwarz. Eine erfolgreiche Verbindung oder direkte Statusmeldung hebt den Ausfall auf. Bei weitergeleiteten Meldungen mit abweichender Quell-IP, öffentlichen IPs und IPv6 entfällt die Portprüfung.
+- **Bis zur ersten Poll-Meldung** prüft der Monitor direkt gemeldete private IPv4-Adressen (RFC 1918) über TCP-Port 443. Die Prüfung wartet höchstens zwei Sekunden und pausiert 20 Sekunden zwischen den Runden. Nach zwei Fehlversuchen wird die Kachel schwarz. Eine erfolgreiche Verbindung oder direkte Statusmeldung hebt den Ausfall auf. Bei weitergeleiteten Meldungen mit abweichender Quell-IP, öffentlichen IPs und IPv6 entfällt die Portprüfung.
 - **Ab der ersten Poll-Meldung** ersetzt das Lebenszeichen die Portprüfung für dieses Telefon. Nach drei Minuten ohne Poll- oder Aktionsmeldung wird die Kachel schwarz. Die nächste Meldung hebt den Ausfall auf.
 - **Bei der Einrichtung** unter **Aktions-URL-Poll-Einstellungen** den Modus **Relativ** und das Intervall **60 Sekunden** prüfen. In der Verwaltung muss sich „Letzte Poll-Meldung“ regelmäßig aktualisieren. Falls das Telefon `$mac` in der Poll-URL nicht ersetzt, in der Verwaltung auf der Kachel die Poll-Meldung aufklappen und die Adresse mit fester MAC übernehmen.
 
@@ -302,10 +302,12 @@ Setze in der Verwaltung pro Telefon den Haken **DND-Umschalten erlauben** und w�
 
 Tippe in der Hauptansicht auf eine beliebige Stelle der freigegebenen Kachel und bestätige das Umschalten. Mit der Tastatur funktionieren auch Eingabetaste und Leertaste.
 
-Server-seitig wird dafür ein Request in dieser Form ausgelöst:
+Der Monitor schaltet DND über HTTPS auf Port 443 an der direkt gemeldeten privaten IPv4-Adresse. Nur für diesen Aufruf akzeptiert er auch selbstsignierte, abgelaufene oder auf einen anderen Namen ausgestellte Zertifikate. Die Verbindung ist verschlüsselt, die Identität des Telefons wird dabei nicht geprüft. Nur im vertrauenswürdigen LAN oder VPN verwenden. Die Aktions- und Poll-URLs vom Telefon zum Monitor auf Port 5000 bleiben unverändert.
+
+Der folgende Befehl entspricht dem Aufruf des Monitors. Er fragt nach dem Passwort und **schaltet DND um**.
 
 ```bash
-curl --digest -u root:PASSWORT "http://<telefon-ip>/command.htm?key=DND"
+curl --insecure --digest -u root "https://<telefon-ip>/command.htm?key=DND"
 ```
 
 Schutzmechanismen:

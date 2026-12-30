@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import socket
+import ssl
 from concurrent.futures import ThreadPoolExecutor
 from ipaddress import IPv4Address, IPv4Network
 import subprocess
@@ -17,8 +18,11 @@ from pathlib import Path
 from threading import Lock
 from threading import Thread
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode
-from urllib.request import HTTPDigestAuthHandler, HTTPPasswordMgrWithDefaultRealm, build_opener
+from urllib.parse import quote, urlencode, urlsplit
+from urllib.request import (
+    HTTPDigestAuthHandler, HTTPPasswordMgrWithDefaultRealm, HTTPRedirectHandler,
+    HTTPSHandler, ProxyHandler, build_opener,
+)
 
 from flask import Flask, Response, jsonify, render_template, request
 from werkzeug.serving import make_server
@@ -307,21 +311,42 @@ def request_ip() -> str | None:
     return request.remote_addr
 
 
+def phone_url(ip: str, page: str = "", auth: str = "") -> str:
+    return f"https://{auth}{ip}/{page}"
+
+
+class PhoneRedirectHandler(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # Keep the phone's certificate exception on this device and HTTPS only.
+        target = urlsplit(newurl)
+        if target.scheme != "https" or target.netloc not in (req.host, req.host + ":443"):
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def trigger_dnd_webhook(ip: str) -> tuple[bool, str, int | None]:
-    url = f"http://{ip}/command.htm?{urlencode({'key': WEBHOOK_KEY})}"
+    url = phone_url(ip, "command.htm") + "?" + urlencode({"key": WEBHOOK_KEY})
 
     password_mgr = HTTPPasswordMgrWithDefaultRealm()
     password_mgr.add_password(None, url, WEBHOOK_USER, WEBHOOK_PASSWORD)
     auth_handler = HTTPDigestAuthHandler(password_mgr)
-    opener = build_opener(auth_handler)
+    # Snom devices use self-signed certificates that may not name the LAN IP.
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    opener = build_opener(ProxyHandler({}), HTTPSHandler(context=context),
+                          PhoneRedirectHandler(), auth_handler)
 
     try:
         with opener.open(url, timeout=5) as response:
             return True, "ok", getattr(response, "status", 200)
     except HTTPError as exc:
         return False, f"http_error:{exc.code}", exc.code
-    except URLError as exc:
-        return False, f"url_error:{exc.reason}", None
+    except OSError as exc:
+        reason = exc.reason if isinstance(exc, URLError) else exc
+        if isinstance(reason, ConnectionRefusedError):
+            return False, f"{ip} lehnt die HTTPS-Verbindung auf Port 443 ab.", None
+        return False, f"HTTPS-Verbindung zu {ip} fehlgeschlagen ({reason}).", None
 
 
 def parse_iso_datetime(value: str) -> datetime | None:
@@ -369,7 +394,7 @@ def probe_target(phone):
 
 def reachable(ip):
     try:
-        with socket.create_connection((ip, 80), timeout=2):
+        with socket.create_connection((ip, 443), timeout=2):
             return True
     except OSError:
         return False
@@ -590,9 +615,9 @@ def trigger_phone_dnd(mac: str):
         if not users.get(normalized_mac, {}).get("allow_dnd"):
             return jsonify(ok=False, error="DND für dieses Telefon nicht freigegeben."), 403
 
-        ip = str(phone.get("ip") or "").strip()
+        ip = probe_target(phone)
         if not ip:
-            return jsonify({"ok": False, "error": "missing ip for mac"}), 400
+            return jsonify(ok=False, error="Keine direkt gemeldete private IPv4-Adresse für dieses Telefon."), 400
 
         now = datetime.now(timezone.utc)
         in_cooldown, remaining_seconds = is_in_cooldown(phone, now)
@@ -845,7 +870,7 @@ def open_phone(mac, ip, page=""):
     if phone_access(login):
         auth = quote(login["username"], safe="") + ":" + quote(login["password"], safe="") + "@"
     # Empty response: no credential-bearing URL in the HTML body.
-    return Response(status=302, headers={"Location": f"http://{auth}{ip}/{page}",
+    return Response(status=302, headers={"Location": phone_url(ip, page, auth),
                                          "Referrer-Policy": "no-referrer"})
 
 
@@ -886,7 +911,7 @@ def create_admin_app() -> Flask:
                                "last_poll_at": phone.get("last_poll_at")}
                 ip = probe_target(phone)
                 if ip:
-                    result[mac]["web_url"] = f"http://{ip}/"
+                    result[mac]["web_url"] = phone_url(ip)
                 if phone.get("firmware_version"):
                     result[mac]["firmware_version"] = phone["firmware_version"]
                 if phone.get("last_poll_at"):
