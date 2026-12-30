@@ -268,7 +268,7 @@ Trage **beide Hörer-Aktionen** ein. Beim Abnehmen ohne eingehenden oder verbund
 
 Bei einem eingehenden Anruf pulsiert die Kachel gelb und zeigt „Klingelt“. Sobald das Gespräch verbunden ist, leuchtet die Kachel durchgehend gelb. Beide Zustände haben Vorrang vor „Wählt“. Auch bei verpassten oder beendeten Anrufen endet das Pulsieren.
 
-„Wählt“ und „Klingelt“ pulsieren im gleichen Takt. Der Hintergrund wird innerhalb von 3,2 Sekunden etwas dunkler und wieder heller. Schrift und Kachelgröße bleiben unverändert. Bei reduzierter Bewegung auf dem Tablet fällt der Helligkeitsunterschied noch geringer aus.
+„Wählt“ und „Klingelt“ pulsieren im gleichen Takt. Der Hintergrund wird innerhalb von 3,2 Sekunden gleichmäßig dunkler und wieder heller. Schrift und Kachelgröße bleiben unverändert. Bei reduzierter Bewegung auf dem Tablet fällt der Helligkeitsunterschied geringer aus.
 
 **Weiterleitung an** und **Weiterleitung aus** melden die dauerhafte Rufumleitung am jeweiligen Telefon. Ist sie aktiv, erscheint die Kachel blau mit „Umgeleitet“. Beim Wählen, Klingeln und im Gespräch sowie bei DND oder Offline bleibt die jeweilige Farbe erhalten. „Umgeleitet“ erscheint dann als zusätzlicher Hinweis. Diese Einstellung bleibt bis zur nächsten Umleitungsmeldung gespeichert. Der Poll erfasst sie nicht. War die Umleitung bereits vor der Einrichtung aktiv, erkennt der Monitor sie erst bei der nächsten Meldung vom Telefon.
 

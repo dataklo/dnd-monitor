@@ -78,11 +78,11 @@ button.tile:focus-visible {
   outline-offset: 2px;
 }
 
-.tile.free, .tile.dialing, footer .free::before, footer .dialing::before {
+.tile.free, footer .free::before, footer .dialing::before {
   background: #24d959;
 }
 
-.tile.busy, .tile.ringing, footer .busy::before, footer .ringing::before {
+.tile.busy, footer .busy::before, footer .ringing::before {
   background: #f4d134;
 }
 
@@ -90,15 +90,23 @@ button.tile:focus-visible {
   50% { background-color: var(--pulse-low); }
 }
 
-.tile.dialing { --pulse-low: #22b650; }
-.tile.ringing { --pulse-low: #d6b430; }
+.tile.dialing {
+  background: #46ed77;
+  --pulse-low: #11953e;
+}
+
+.tile.ringing {
+  background: #ffe65a;
+  --pulse-low: #b28c12;
+}
+
 .tile.dialing, .tile.ringing {
   animation: status-pulse 3.2s ease-in-out var(--pulse-delay, 0s) infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .tile.dialing { --pulse-low: #23c855; }
-  .tile.ringing { --pulse-low: #e6c332; }
+  .tile.dialing { --pulse-low: #18a547; }
+  .tile.ringing { --pulse-low: #c59d18; }
 }
 
 .tile small {
